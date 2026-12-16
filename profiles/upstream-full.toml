@@ -1,0 +1,12 @@
+[upstream]
+version = "v26.15.0"
+commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+
+[capabilities]
+include = []
+exclude = []
+
+[build]
+shared = false
+lto = false
+strip = false

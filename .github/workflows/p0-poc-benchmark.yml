@@ -1,0 +1,93 @@
+name: P0 PoC Benchmark & Physical Elimination
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-and-measure:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: upstream-full
+            apply_patch: false
+            flags: ""
+          - profile: upstream-minimal
+            apply_patch: false
+            flags: "--without-ssl --without-inspector --without-intl --without-npm --without-sqlite --without-ffi --without-amaro --without-lief --without-node-snapshot --without-node-code-cache --disable-single-executable-application"
+          - profile: cute-minimal
+            apply_patch: true
+            flags: "--without-wasi --without-ssl --without-inspector --without-intl --without-npm --without-sqlite --without-ffi --without-amaro --without-lief --without-node-snapshot --without-node-code-cache --disable-single-executable-application"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compression tools
+        run: sudo apt-get update && sudo apt-get install -y brotli zstd
+
+      - name: Clone pinned Node.js v26.15.0
+        run: |
+          git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git /tmp/node-src
+          cd /tmp/node-src
+          test "$(git rev-parse HEAD)" = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+
+      - name: Apply PoC patch (if cute-minimal)
+        if: matrix.apply_patch
+        run: |
+          cd /tmp/node-src
+          git apply "$GITHUB_WORKSPACE/patches/v26.15.0/0001-without-wasi.patch"
+
+      - name: Configure and build
+        run: |
+          cd /tmp/node-src
+          python3 ./configure.py ${{ matrix.flags }}
+          make -j"$(nproc)"
+
+      - name: Measure binary size, physical elimination, and conformance
+        run: |
+          BIN=/tmp/node-src/out/Release/node
+          cp "$BIN" /tmp/node-stripped
+          strip --strip-unneeded /tmp/node-stripped
+
+          RAW_BYTES=$(stat -c%s "$BIN")
+          STRIP_BYTES=$(stat -c%s /tmp/node-stripped)
+          GZIP_BYTES=$(gzip -9 -c /tmp/node-stripped | wc -c)
+          BROTLI_BYTES=$(brotli -q 11 -c /tmp/node-stripped | wc -c)
+          ZSTD_BYTES=$(zstd -19 -c /tmp/node-stripped | wc -c)
+
+          UVWASI_SYMS=$(nm -C "$BIN" 2>/dev/null | grep -cE "uvwasi_|node::wasi::" || true)
+
+          echo "=== ${{ matrix.profile }} ===" | tee /tmp/report.txt
+          echo "raw_bytes=$RAW_BYTES" | tee -a /tmp/report.txt
+          echo "stripped_bytes=$STRIP_BYTES" | tee -a /tmp/report.txt
+          echo "gzip_bytes=$GZIP_BYTES" | tee -a /tmp/report.txt
+          echo "brotli_bytes=$BROTLI_BYTES" | tee -a /tmp/report.txt
+          echo "zstd_bytes=$ZSTD_BYTES" | tee -a /tmp/report.txt
+          echo "uvwasi_or_node_wasi_symbols=$UVWASI_SYMS" | tee -a /tmp/report.txt
+
+          "$BIN" -e "
+            const assert = require('node:assert');
+            const path = require('node:path');
+            const fs = require('node:fs');
+            assert.strictEqual(path.join('a', 'b'), 'a/b');
+            assert.strictEqual(Buffer.from('cute').toString('hex'), '63757465');
+            assert.strictEqual(typeof fs.readFileSync, 'function');
+            console.log('CORE_CONFORMANCE=PASS');
+          " | tee -a /tmp/report.txt
+
+          if [ "${{ matrix.profile }}" = "cute-minimal" ]; then
+            test "$UVWASI_SYMS" -eq 0
+            "$BIN" -e "
+              let failed = false;
+              try { require('node:wasi'); } catch (e) { failed = true; }
+              if (!failed) process.exit(1);
+              if ('uvwasi' in process.versions) process.exit(2);
+              console.log('WASI_EXCLUDED_CONFORMANCE=PASS');
+            " | tee -a /tmp/report.txt
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ matrix.profile }}
+          path: /tmp/report.txt

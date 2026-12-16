@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  moonbit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Check and test (native + js)
+        run: |
+          moon version --all
+          moon check
+          moon test --target native
+          moon test --target js
+
+      - name: Smoke test cute CLI
+        run: |
+          moon run --target native cmd/cute -- list
+          moon run --target native cmd/cute -- inspect cute-minimal
+          moon run --target native cmd/cute -- plan cute-minimal
+
+  patch-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify 0001-without-wasi.patch against pinned Node.js v26.15.0
+        run: |
+          git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git /tmp/node-upstream
+          cd /tmp/node-upstream
+          test "$(git rev-parse HEAD)" = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+          git apply --check "$GITHUB_WORKSPACE/patches/v26.15.0/0001-without-wasi.patch"
+          git apply "$GITHUB_WORKSPACE/patches/v26.15.0/0001-without-wasi.patch"
+          python3 ./configure.py \
+            --without-wasi --without-ssl --without-inspector --without-intl \
+            --without-npm --without-sqlite --without-ffi --without-amaro \
+            --without-lief --without-node-snapshot --without-node-code-cache \
+            --disable-single-executable-application
+          ! grep -E "node_wasi|uvwasi|lib/wasi\.js" out/libnode.target.mk out/node.target.mk out/node_js2c.target.mk
