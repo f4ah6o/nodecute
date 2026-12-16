@@ -10,7 +10,7 @@ on:
 jobs:
   build-and-measure:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +31,16 @@ jobs:
       - name: Install build and compression tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build brotli zstd time
+          sudo apt-get install -y ninja-build ccache brotli zstd time
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-v26.15.0-${{ matrix.profile }}-${{ hashFiles('patches/v26.15.0/**') }}
+          restore-keys: |
+            ccache-v26.15.0-${{ matrix.profile }}-
+            ccache-v26.15.0-
 
       - name: Clone pinned Node.js v26.15.0
         run: |
@@ -48,11 +57,13 @@ jobs:
       - name: Configure and build (amd64 linux, ninja, linker map)
         run: |
           cd /tmp/node-src
+          ccache --max-size=4G
           BUILD_START=$(date +%s)
-          LDFLAGS="-Wl,-Map=/tmp/node.map" python3 ./configure.py --ninja ${{ matrix.flags }}
+          CC="ccache gcc" CXX="ccache g++" LDFLAGS="-Wl,-Map=/tmp/node.map" python3 ./configure.py --ninja ${{ matrix.flags }}
           ninja -C out/Release node
           BUILD_END=$(date +%s)
           echo "BUILD_SECONDS=$((BUILD_END - BUILD_START))" >> "$GITHUB_ENV"
+          ccache -s || true
 
       - name: Verify physical elimination, compatibility, and measure sizes
         env:
@@ -61,7 +72,7 @@ jobs:
           FLAGS: ${{ matrix.flags }}
         run: |
           python3 - << 'PYEOF'
-          import json, os, pathlib, re, shutil, statistics, subprocess, tempfile, time
+          import json, os, pathlib, re, shutil, statistics, subprocess, time
 
           profile = os.environ["PROFILE"]
           apply_patch = os.environ["APPLY_PATCH"] == "true"
@@ -76,8 +87,26 @@ jobs:
           def run_out(cmd, check=True):
               p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
               if check and p.returncode != 0:
-                  raise RuntimeError(f"cmd failed: {cmd}\n{p.stdout}")
+                  raise RuntimeError(f"cmd failed ({p.returncode}): {cmd}\n{p.stdout}")
               return p.stdout.strip()
+
+          def run_json(cmd):
+              p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+              if p.returncode != 0:
+                  raise RuntimeError(
+                      f"cmd failed ({p.returncode}): {cmd}\nSTDOUT:\n{p.stdout}\nSTDERR:\n{p.stderr}"
+                  )
+              out = p.stdout.strip()
+              if not out:
+                  raise RuntimeError(
+                      f"empty stdout from {cmd}\nSTDERR:\n{p.stderr}"
+                  )
+              try:
+                  return json.loads(out)
+              except json.JSONDecodeError as exc:
+                  raise RuntimeError(
+                      f"invalid JSON from {cmd}: {exc}\nSTDOUT:\n{out}\nSTDERR:\n{p.stderr}"
+                  ) from exc
 
           # 1. Toolchain & environment
           env_info = {
@@ -125,6 +154,7 @@ jobs:
                       "path": str(lib_p),
                       "bytes": lib_p.stat().st_size if lib_p.exists() else None,
                   })
+          dyn_libs_total_bytes = sum(x["bytes"] for x in dyn_libs if isinstance(x["bytes"], int))
 
           # Cold startup latency (10 runs) and peak RSS
           latencies_ms = []
@@ -161,19 +191,23 @@ jobs:
           strings_out = run_out(["strings", str(stripped_path)], check=False)
           strings_wasi_js_hits = len(re.findall(r"lib/wasi\.js|wasi_snapshot_preview1", strings_out))
 
-          # Runtime WASI & builtin inventory check
-          wasi_rt_script = r"""
+          # Runtime WASI & builtin inventory checks (separate synchronous CJS and top-level-await ESM)
+          wasi_cjs_script = r"""
           const mod = require('node:module');
           const hasVersion = 'uvwasi' in process.versions;
           const inBuiltins = mod.builtinModules.includes('wasi') || mod.builtinModules.includes('node:wasi');
           let cjsErr = null;
           try { require('node:wasi'); } catch (e) { cjsErr = e.code || e.message; }
-          import('node:wasi').then(
-            () => { console.log(JSON.stringify({ hasVersion, inBuiltins, cjsErr, esmErr: null })); },
-            (e) => { console.log(JSON.stringify({ hasVersion, inBuiltins, cjsErr, esmErr: e.code || e.message })); }
-          );
+          process.stdout.write(JSON.stringify({ hasVersion, inBuiltins, cjsErr }) + '\n');
           """
-          wasi_rt = json.loads(run_out([str(bin_path), "-e", wasi_rt_script]))
+          wasi_cjs = run_json([str(bin_path), "--no-warnings", "-e", wasi_cjs_script])
+
+          wasi_esm_script = r"""
+          let esmErr = null;
+          try { await import('node:wasi'); } catch (e) { esmErr = e.code || e.message; }
+          process.stdout.write(JSON.stringify({ esmErr }) + '\n');
+          """
+          wasi_esm = run_json([str(bin_path), "--no-warnings", "--input-type=module", "-e", wasi_esm_script])
 
           physical_elimination = {
               "js2c_node_javascript_cc_has_wasi": js2c_has_wasi,
@@ -183,24 +217,11 @@ jobs:
               "unstripped_nm_wasi_symbols": nm_wasi_syms,
               "unstripped_readelf_wasi_symbols": readelf_wasi_syms,
               "stripped_strings_wasi_js_hits": strings_wasi_js_hits,
-              "runtime_process_versions_has_uvwasi": wasi_rt["hasVersion"],
-              "runtime_builtin_modules_has_wasi": wasi_rt["inBuiltins"],
-              "runtime_cjs_require_error": wasi_rt["cjsErr"],
-              "runtime_esm_import_error": wasi_rt["esmErr"],
+              "runtime_process_versions_has_uvwasi": wasi_cjs["hasVersion"],
+              "runtime_builtin_modules_has_wasi": wasi_cjs["inBuiltins"],
+              "runtime_cjs_require_error": wasi_cjs["cjsErr"],
+              "runtime_esm_import_error": wasi_esm["esmErr"],
           }
-
-          if profile == "cute-minimal":
-              assert not js2c_has_wasi, "lib/wasi.js still found in node_javascript.cc!"
-              assert len(obj_node_wasi) == 0, f"node_wasi objects compiled: {obj_node_wasi}"
-              assert len(obj_uvwasi) == 0, f"uvwasi objects compiled: {obj_uvwasi}"
-              assert linker_map_wasi_hits == 0, f"linker map still references wasi/uvwasi: {linker_map_wasi_hits}"
-              assert nm_wasi_syms == 0, f"unstripped nm still has wasi symbols: {nm_wasi_syms}"
-              assert readelf_wasi_syms == 0, f"readelf still has wasi symbols: {readelf_wasi_syms}"
-              assert strings_wasi_js_hits == 0, f"strings still has wasi JS payload: {strings_wasi_js_hits}"
-              assert not wasi_rt["hasVersion"], "process.versions.uvwasi still present!"
-              assert not wasi_rt["inBuiltins"], "wasi still in builtinModules!"
-              assert wasi_rt["cjsErr"] is not None, "require('node:wasi') unexpectedly succeeded!"
-              assert wasi_rt["esmErr"] is not None, "import('node:wasi') unexpectedly succeeded!"
 
           # 4. Behavioral compatibility suite (12 required domains)
           compat_script = r"""
@@ -226,126 +247,129 @@ jobs:
             }
           }
 
+          const keepAlive = setInterval(() => {}, 1000);
           (async () => {
-            await run("bootstrap", async () => {
-              assert.strictEqual(process.version, "v26.15.0");
-              assert.strictEqual(typeof process.versions.v8, "string");
-              assert.strictEqual(typeof process.versions.uv, "string");
-            });
-
-            await run("commonjs", async () => {
-              const req = createRequire(__filename || path.join(process.cwd(), "index.js"));
-              const p = req("node:path");
-              assert.strictEqual(p.join("a", "b"), "a/b");
-            });
-
-            await run("esm", async () => {
-              const m = await import("node:url");
-              assert.strictEqual(new m.URL("https://example.com/a").pathname, "/a");
-            });
-
-            await run("buffer", async () => {
-              const b = Buffer.concat([Buffer.from("node"), Buffer.from("cute")]);
-              assert.strictEqual(b.toString("utf8"), "nodecute");
-              assert.strictEqual(b.toString("hex"), "6e6f646563757465");
-            });
-
-            await run("filesystem", async () => {
-              const tmp = path.join(os.tmpdir(), "nodecute-fs-" + process.pid + ".txt");
-              fs.writeFileSync(tmp, "hello-cute", "utf8");
-              assert.strictEqual(fs.readFileSync(tmp, "utf8"), "hello-cute");
-              assert.strictEqual(await fs.promises.readFile(tmp, "utf8"), "hello-cute");
-              fs.rmSync(tmp);
-            });
-
-            await run("event_loop", async () => {
-              const order = [];
-              await new Promise((resolve) => {
-                setImmediate(() => { order.push("immediate"); resolve(); });
-                process.nextTick(() => order.push("nextTick"));
-                queueMicrotask(() => order.push("microtask"));
+            try {
+              await run("bootstrap", async () => {
+                assert.strictEqual(process.version, "v26.15.0");
+                assert.strictEqual(typeof process.versions.v8, "string");
+                assert.strictEqual(typeof process.versions.uv, "string");
               });
-              assert.strictEqual(order[0], "nextTick");
-              assert.strictEqual(order[1], "microtask");
-              assert.strictEqual(order[2], "immediate");
-            });
 
-            await run("timers", async () => {
-              const t0 = Date.now();
-              await delay(20);
-              assert.ok(Date.now() - t0 >= 10);
-            });
+              await run("commonjs", async () => {
+                const req = createRequire(__filename || path.join(process.cwd(), "index.js"));
+                const p = req("node:path");
+                assert.strictEqual(p.join("a", "b"), "a/b");
+              });
 
-            await run("streams", async () => {
-              const chunks = [];
-              const upper = new Transform({
-                transform(chunk, _enc, cb) { cb(null, chunk.toString().toUpperCase()); }
+              await run("esm", async () => {
+                const m = await import("node:url");
+                assert.strictEqual(new m.URL("https://example.com/a").pathname, "/a");
               });
-              const sink = new Writable({
-                write(chunk, _enc, cb) { chunks.push(chunk.toString()); cb(); }
-              });
-              await new Promise((resolve, reject) => {
-                pipeline(Readable.from(["node", "cute"]), upper, sink, (err) => err ? reject(err) : resolve());
-              });
-              assert.strictEqual(chunks.join(""), "NODECUTE");
-            });
 
-            await run("networking", async () => {
-              const echo = await new Promise((resolve, reject) => {
-                const srv = net.createServer((sock) => sock.pipe(sock));
-                srv.listen(0, "127.0.0.1", () => {
-                  const { port } = srv.address();
-                  const cli = net.createConnection({ host: "127.0.0.1", port }, () => cli.write("ping"));
-                  cli.on("data", (d) => { cli.end(); srv.close(() => resolve(d.toString())); });
-                  cli.on("error", reject);
+              await run("buffer", async () => {
+                const b = Buffer.concat([Buffer.from("node"), Buffer.from("cute")]);
+                assert.strictEqual(b.toString("utf8"), "nodecute");
+                assert.strictEqual(b.toString("hex"), "6e6f646563757465");
+              });
+
+              await run("filesystem", async () => {
+                const tmp = path.join(os.tmpdir(), "nodecute-fs-" + process.pid + ".txt");
+                fs.writeFileSync(tmp, "hello-cute", "utf8");
+                assert.strictEqual(fs.readFileSync(tmp, "utf8"), "hello-cute");
+                assert.strictEqual(await fs.promises.readFile(tmp, "utf8"), "hello-cute");
+                fs.rmSync(tmp);
+              });
+
+              await run("event_loop", async () => {
+                const order = [];
+                await new Promise((resolve) => {
+                  setImmediate(() => { order.push("immediate"); resolve(); });
+                  process.nextTick(() => order.push("nextTick"));
+                  queueMicrotask(() => order.push("microtask"));
                 });
+                assert.strictEqual(order[0], "nextTick");
+                assert.strictEqual(order[1], "microtask");
+                assert.strictEqual(order[2], "immediate");
               });
-              assert.strictEqual(echo, "ping");
-              const httpBody = await new Promise((resolve, reject) => {
-                const srv = http.createServer((_req, res) => res.end("ok-http"));
-                srv.listen(0, "127.0.0.1", () => {
-                  const { port } = srv.address();
-                  http.get(`http://127.0.0.1:${port}/`, (res) => {
-                    let data = "";
-                    res.on("data", (c) => data += c);
-                    res.on("end", () => srv.close(() => resolve(data)));
-                  }).on("error", reject);
+
+              await run("timers", async () => {
+                const t0 = Date.now();
+                await delay(20);
+                assert.ok(Date.now() - t0 >= 10);
+              });
+
+              await run("streams", async () => {
+                const chunks = [];
+                const upper = new Transform({
+                  transform(chunk, _enc, cb) { cb(null, chunk.toString().toUpperCase()); }
                 });
+                const sink = new Writable({
+                  write(chunk, _enc, cb) { chunks.push(chunk.toString()); cb(); }
+                });
+                await new Promise((resolve, reject) => {
+                  pipeline(Readable.from(["node", "cute"]), upper, sink, (err) => err ? reject(err) : resolve());
+                });
+                assert.strictEqual(chunks.join(""), "NODECUTE");
               });
-              assert.strictEqual(httpBody, "ok-http");
-            });
 
-            await run("worker_threads", async () => {
-              const val = await new Promise((resolve, reject) => {
-                const w = new Worker("const { parentPort } = require('node:worker_threads'); parentPort.postMessage(42);", { eval: true });
-                w.on("message", resolve);
-                w.on("error", reject);
+              await run("networking", async () => {
+                const echo = await new Promise((resolve, reject) => {
+                  const srv = net.createServer((sock) => sock.pipe(sock));
+                  srv.listen(0, "127.0.0.1", () => {
+                    const { port } = srv.address();
+                    const cli = net.createConnection({ host: "127.0.0.1", port }, () => cli.write("ping"));
+                    cli.on("data", (d) => { cli.end(); srv.close(() => resolve(d.toString())); });
+                    cli.on("error", reject);
+                  });
+                });
+                assert.strictEqual(echo, "ping");
+                const httpBody = await new Promise((resolve, reject) => {
+                  const srv = http.createServer((_req, res) => res.end("ok-http"));
+                  srv.listen(0, "127.0.0.1", () => {
+                    const { port } = srv.address();
+                    http.get(`http://127.0.0.1:${port}/`, (res) => {
+                      let data = "";
+                      res.on("data", (c) => data += c);
+                      res.on("end", () => srv.close(() => resolve(data)));
+                    }).on("error", reject);
+                  });
+                });
+                assert.strictEqual(httpBody, "ok-http");
               });
-              assert.strictEqual(val, 42);
-            });
 
-            await run("child_process", async () => {
-              const out = execFileSync(process.execPath, ["-e", "process.stdout.write('child-ok')"], { encoding: "utf8" });
-              assert.strictEqual(out, "child-ok");
-            });
+              await run("worker_threads", async () => {
+                const val = await new Promise((resolve, reject) => {
+                  const w = new Worker("const { parentPort } = require('node:worker_threads'); parentPort.postMessage(42);", { eval: true });
+                  w.on("message", resolve);
+                  w.on("error", reject);
+                });
+                assert.strictEqual(val, 42);
+              });
 
-            await run("process_lifecycle", async () => {
-              assert.strictEqual(typeof process.hrtime.bigint(), "bigint");
-              assert.ok(process.cwd().length > 0);
-              const out = execFileSync(
-                process.execPath,
-                ["-e", "process.on('beforeExit', () => process.stdout.write('be:')); process.on('exit', (c) => process.stdout.write('ex:' + c));"],
-                { encoding: "utf8" }
-              );
-              assert.strictEqual(out, "be:ex:0");
-            });
+              await run("child_process", async () => {
+                const out = execFileSync(process.execPath, ["-e", "process.stdout.write('child-ok')"], { encoding: "utf8" });
+                assert.strictEqual(out, "child-ok");
+              });
 
-            console.log(JSON.stringify({ results, version_keys: Object.keys(process.versions).sort() }));
+              await run("process_lifecycle", async () => {
+                assert.strictEqual(typeof process.hrtime.bigint(), "bigint");
+                assert.ok(process.cwd().length > 0);
+                const out = execFileSync(
+                  process.execPath,
+                  ["-e", "process.on('beforeExit', () => process.stdout.write('be:')); process.on('exit', (c) => process.stdout.write('ex:' + c));"],
+                  { encoding: "utf8" }
+                );
+                assert.strictEqual(out, "be:ex:0");
+              });
+
+              process.stdout.write(JSON.stringify({ results, version_keys: Object.keys(process.versions).sort() }) + "\n");
+            } finally {
+              clearInterval(keepAlive);
+            }
           })();
           """
-          compat_out = json.loads(run_out([str(bin_path), "-e", compat_script]))
-          for k, v in compat_out["results"].items():
-              assert v == "PASS", f"Compatibility test {k} failed: {v}"
+          compat_out = run_json([str(bin_path), "--no-warnings", "-e", compat_script])
 
           report = {
               "profile": profile,
@@ -361,6 +385,8 @@ jobs:
                   "gzip_9": gzip_bytes,
                   "brotli_11": brotli_bytes,
                   "zstd_19": zstd_bytes,
+                  "dynamic_libs_total": dyn_libs_total_bytes,
+                  "stripped_plus_dynamic_libs": stripped_bytes + dyn_libs_total_bytes,
                   "libnode_shared": "unverified (not built in P0 single-binary matrix)",
               },
               "section_sizes_bytes": sections,
@@ -377,9 +403,26 @@ jobs:
           out_file = pathlib.Path(f"/tmp/result-{profile}.json")
           out_file.write_text(json.dumps(report, indent=2) + "\n")
           print(out_file.read_text())
+
+          if profile == "cute-minimal":
+              assert not js2c_has_wasi, "lib/wasi.js still found in node_javascript.cc!"
+              assert len(obj_node_wasi) == 0, f"node_wasi objects compiled: {obj_node_wasi}"
+              assert len(obj_uvwasi) == 0, f"uvwasi objects compiled: {obj_uvwasi}"
+              assert linker_map_wasi_hits == 0, f"linker map still references wasi/uvwasi: {linker_map_wasi_hits}"
+              assert nm_wasi_syms == 0, f"unstripped nm still has wasi symbols: {nm_wasi_syms}"
+              assert readelf_wasi_syms == 0, f"readelf still has wasi symbols: {readelf_wasi_syms}"
+              assert strings_wasi_js_hits == 0, f"strings still has wasi JS payload: {strings_wasi_js_hits}"
+              assert not wasi_cjs["hasVersion"], "process.versions.uvwasi still present!"
+              assert not wasi_cjs["inBuiltins"], "wasi still in builtinModules!"
+              assert wasi_cjs["cjsErr"] is not None, "require('node:wasi') unexpectedly succeeded!"
+              assert wasi_esm["esmErr"] is not None, "import('node:wasi') unexpectedly succeeded!"
+
+          for k, v in compat_out["results"].items():
+              assert v == "PASS", f"Compatibility test {k} failed: {v}"
           PYEOF
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: p0-result-${{ matrix.profile }}
           path: /tmp/result-${{ matrix.profile }}.json
