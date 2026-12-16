@@ -26,24 +26,45 @@ jobs:
       - name: Smoke test cute CLI
         run: |
           moon run --target native cmd/cute -- list
-          moon run --target native cmd/cute -- inspect cute-minimal
-          moon run --target native cmd/cute -- plan cute-minimal
+          moon run --target native cmd/cute -- inspect cute-p1-minimal
+          moon run --target native cmd/cute -- plan cute-p1-minimal
+          moon run --target native cmd/cute -- plan cute-p1-libnode
+          moon run --target native cmd/cute -- plan-toml "$(cat profiles/cute-p1-libnode.toml)"
 
   patch-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify 0001-without-wasi.patch against pinned Node.js v26.15.0
+      - name: Install ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Verify v26.15.0 patch stack (executable + libnode)
         run: |
           git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git /tmp/node-upstream
           cd /tmp/node-upstream
           test "$(git rev-parse HEAD)" = "d818f1a89471e73fe9d139b743784b7a9d24224c"
-          git apply --check "$GITHUB_WORKSPACE/patches/v26.15.0/0001-without-wasi.patch"
-          git apply "$GITHUB_WORKSPACE/patches/v26.15.0/0001-without-wasi.patch"
-          python3 ./configure.py \
-            --without-wasi --without-ssl --without-inspector --without-intl \
+          for p in "$GITHUB_WORKSPACE"/patches/v26.15.0/*.patch; do
+            echo "Checking $p"
+            git apply --check "$p"
+            git apply "$p"
+          done
+          python3 ./configure.py --ninja \
+            --without-wasi --without-brotli --without-zstd \
+            --without-ssl --without-inspector --without-intl \
             --without-npm --without-sqlite --without-ffi --without-amaro \
             --without-lief --without-node-snapshot --without-node-code-cache \
             --disable-single-executable-application
-          ! grep -E "node_wasi|uvwasi|lib/wasi\.js" out/libnode.target.mk out/node.target.mk out/node_js2c.target.mk
+          test -s node_js2c_excludes.txt
+          grep -q '^lib/wasi\.js$' node_js2c_excludes.txt
+          grep -q '^lib/sqlite\.js$' node_js2c_excludes.txt
+          grep -q '^lib/internal/crypto/$' node_js2c_excludes.txt
+          ! grep -E "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
+          python3 ./configure.py --ninja --shared \
+            --without-wasi --without-brotli --without-zstd \
+            --without-ssl --without-inspector --without-intl \
+            --without-npm --without-sqlite --without-ffi --without-amaro \
+            --without-lief --without-node-snapshot --without-node-code-cache \
+            --disable-single-executable-application
+          grep -q 'libnode\.so' out/Release/build.ninja
+          ! grep -E "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja

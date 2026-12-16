@@ -1,0 +1,399 @@
+name: P1 Benchmark & libnode Verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'patches/**'
+      - 'profiles/cute-p1-*.toml'
+      - '.github/workflows/p1-benchmark.yml'
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: cute-p1-minimal
+            mode: executable
+            apply_patches: "true"
+            flags: "--without-ssl --without-inspector --without-intl --without-sqlite --without-ffi --without-amaro --without-lief --disable-single-executable-application --without-npm --without-node-snapshot --without-node-code-cache --without-wasi --without-brotli --without-zstd"
+          - profile: upstream-minimal-libnode
+            mode: libnode
+            apply_patches: "false"
+            flags: "--shared --without-ssl --without-inspector --without-intl --without-sqlite --without-ffi --without-amaro --without-lief --disable-single-executable-application --without-npm --without-node-snapshot --without-node-code-cache"
+          - profile: cute-p1-libnode
+            mode: libnode
+            apply_patches: "true"
+            flags: "--shared --without-ssl --without-inspector --without-intl --without-sqlite --without-ffi --without-amaro --without-lief --disable-single-executable-application --without-npm --without-node-snapshot --without-node-code-cache --without-wasi --without-brotli --without-zstd"
+
+    steps:
+      - name: Checkout nodecute
+        uses: actions/checkout@v4
+
+      - name: Install build and compression tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache brotli zstd gzip binutils time python3
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-v26.15.0-${{ matrix.profile }}-${{ hashFiles('patches/v26.15.0/*.patch') }}
+          restore-keys: |
+            ccache-v26.15.0-${{ matrix.profile }}-
+            ccache-v26.15.0-cute-minimal-
+            ccache-v26.15.0-upstream-minimal-
+            ccache-v26.15.0-
+
+      - name: Clone pinned Node.js v26.15.0
+        run: |
+          git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git /tmp/node-src
+          cd /tmp/node-src
+          test "$(git rev-parse HEAD)" = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+
+      - name: Apply P1 patch stack (if enabled)
+        if: matrix.apply_patches == 'true'
+        run: |
+          cd /tmp/node-src
+          for p in "$GITHUB_WORKSPACE"/patches/v26.15.0/*.patch; do
+            echo "Applying $p"
+            git apply "$p"
+          done
+
+      - name: Configure and build (${{ matrix.profile }})
+        env:
+          CC: "ccache gcc"
+          CXX: "ccache g++"
+          CCACHE_MAXSIZE: "4G"
+          LDFLAGS: "-Wl,-Map=/tmp/node-src/out/Release/node.map"
+        run: |
+          cd /tmp/node-src
+          ccache -z
+          python3 ./configure.py --ninja ${{ matrix.flags }}
+          ninja -C out/Release node -j"$(nproc)"
+          ccache -s
+
+      - name: Measure sizes, physical elimination & differential compatibility
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, re, shutil, statistics, subprocess, time
+          from pathlib import Path
+
+          profile = os.environ["PROFILE"]
+          mode = os.environ["MODE"]
+          apply_patches = os.environ["APPLY_PATCHES"] == "true"
+          src = Path("/tmp/node-src")
+          out_dir = src / "out" / "Release"
+          node_bin = out_dir / "node"
+
+          libnode_candidates = sorted((out_dir / "lib").glob("libnode.so*")) if (out_dir / "lib").exists() else []
+          if not libnode_candidates:
+              libnode_candidates = sorted(out_dir.glob("libnode.so*"))
+          libnode_so = None
+          for c in libnode_candidates:
+              if not c.is_symlink():
+                  libnode_so = c
+                  break
+          if mode == "libnode" and libnode_so is None:
+              raise RuntimeError(f"Expected libnode.so in {out_dir}, found none")
+
+          primary_artifact = libnode_so if mode == "libnode" else node_bin
+
+          run_env = os.environ.copy()
+          if mode == "libnode":
+              lib_dirs = [str(libnode_so.parent), str(out_dir)]
+              existing = run_env.get("LD_LIBRARY_PATH", "")
+              run_env["LD_LIBRARY_PATH"] = ":".join(lib_dirs + ([existing] if existing else []))
+
+          def run_cmd(cmd, check=True, env=None):
+              return subprocess.run(cmd, capture_output=True, text=True, check=check, env=env or run_env)
+
+          def measure_binary(path: Path, tag: str):
+              unstripped_bytes = path.stat().st_size
+              stripped = Path(f"/tmp/{tag}.stripped")
+              shutil.copy2(path, stripped)
+              run_cmd(["strip", "--strip-unneeded" if tag == "libnode" else "--strip-all", str(stripped)])
+              stripped_bytes = stripped.stat().st_size
+
+              gz = Path(f"/tmp/{tag}.gz")
+              with open(gz, "wb") as f:
+                  subprocess.run(["gzip", "-9", "-c", str(stripped)], stdout=f, check=True)
+              br = Path(f"/tmp/{tag}.br")
+              subprocess.run(["brotli", "-q", "11", "-f", "-o", str(br), str(stripped)], check=True)
+              zst = Path(f"/tmp/{tag}.zst")
+              subprocess.run(["zstd", "-19", "-f", "-q", "-o", str(zst), str(stripped)], check=True)
+
+              sec_out = run_cmd(["size", "-A", str(stripped)]).stdout
+              sections = {}
+              for line in sec_out.splitlines():
+                  parts = line.split()
+                  if len(parts) >= 2 and parts[0].startswith("."):
+                      try:
+                          sections[parts[0]] = int(parts[1])
+                      except ValueError:
+                          pass
+
+              ldd_out = run_cmd(["ldd", str(stripped)]).stdout
+              dyn_libs = {}
+              for line in ldd_out.splitlines():
+                  m = re.search(r"^\s*(\S+)\s*=>\s*(\S+)", line)
+                  if m and Path(m.group(2)).exists():
+                      p = Path(m.group(2)).resolve()
+                      if p.name != path.name:
+                          dyn_libs[m.group(1)] = p.stat().st_size
+
+              return {
+                  "path": str(path.relative_to(src)),
+                  "unstripped_bytes": unstripped_bytes,
+                  "stripped_bytes": stripped_bytes,
+                  "gzip_9_bytes": gz.stat().st_size,
+                  "brotli_11_bytes": br.stat().st_size,
+                  "zstd_19_bytes": zst.stat().st_size,
+                  "sections": {k: sections.get(k, 0) for k in [".text", ".rodata", ".data", ".bss", ".eh_frame"]},
+                  "dynamic_libs": dyn_libs,
+                  "dynamic_libs_total_bytes": sum(dyn_libs.values()),
+                  "stripped_path": str(stripped),
+              }
+
+          node_metrics = measure_binary(node_bin, "node")
+          libnode_metrics = measure_binary(libnode_so, "libnode") if libnode_so else None
+
+          # Physical elimination checks
+          js2c_cc = out_dir / "gen" / "node_javascript.cc"
+          js2c_bytes = js2c_cc.stat().st_size if js2c_cc.exists() else -1
+          js2c_text = js2c_cc.read_text(errors="ignore") if js2c_cc.exists() else ""
+
+          hidden_js_checks = {}
+          for mod_id in ["wasi", "sqlite", "ffi", "inspector", "crypto", "tls", "https", "http2"]:
+              present = re.search(rf"\b{re.escape(mod_id)}_raw\b", js2c_text) is not None
+              hidden_js_checks[mod_id] = present
+
+          obj_files = [str(p.relative_to(out_dir)) for p in (out_dir / "obj").rglob("*.o")]
+          obj_counts = {
+              "node_wasi": sum(1 for o in obj_files if "node_wasi" in o),
+              "uvwasi": sum(1 for o in obj_files if "uvwasi" in o),
+              "brotli": sum(1 for o in obj_files if "/brotli/" in o or "brotli." in o),
+              "zstd": sum(1 for o in obj_files if "/zstd/" in o or "zstd." in o),
+          }
+
+          nm_out = run_cmd(["nm", "-C", str(primary_artifact)], check=False).stdout
+          nm_counts = {
+              "wasi": sum(1 for l in nm_out.splitlines() if "uvwasi" in l or "node::wasi::" in l),
+              "brotli": sum(1 for l in nm_out.splitlines() if "BrotliEncoder" in l or "BrotliDecoder" in l),
+              "zstd": sum(1 for l in nm_out.splitlines() if "ZSTD_compressStream" in l or "ZSTD_decompressStream" in l or "ZSTD_createCCtx" in l),
+          }
+
+          map_file = out_dir / "node.map"
+          map_text = map_file.read_text(errors="ignore") if map_file.exists() else ""
+          map_counts = {
+              "uvwasi": map_text.count("uvwasi"),
+              "brotli": map_text.count("deps/brotli") + map_text.count("libbrotli"),
+              "zstd": map_text.count("deps/zstd") + map_text.count("libzstd"),
+          }
+
+          # Startup latency (median of 10 runs) & Peak RSS
+          times_ms = []
+          for _ in range(10):
+              t0 = time.perf_counter()
+              run_cmd([str(node_bin), "--no-warnings", "-e", "process.exit(0)"])
+              times_ms.append((time.perf_counter() - t0) * 1000.0)
+          rss_res = run_cmd(["/usr/bin/time", "-f", "%M", str(node_bin), "--no-warnings", "-e", "process.exit(0)"])
+          peak_rss_kb = int(rss_res.stderr.strip().splitlines()[-1])
+
+          # Runtime inventory & differential compatibility harness (PASS / FAIL / EXCLUDED / SKIPPED)
+          cjs_probe = r'''
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const net = require('node:net');
+          const zlib = require('node:zlib');
+          const { Worker } = require('node:worker_threads');
+          const { execFileSync } = require('node:child_process');
+          const { Readable, Writable } = require('node:stream');
+          const { builtinModules } = require('node:module');
+
+          const res = {
+            versions: {
+              node: process.versions.node,
+              zlib: Boolean(process.versions.zlib),
+              uvwasi: Object.prototype.hasOwnProperty.call(process.versions, 'uvwasi'),
+              brotli: Object.prototype.hasOwnProperty.call(process.versions, 'brotli'),
+              zstd: Object.prototype.hasOwnProperty.call(process.versions, 'zstd'),
+            },
+            builtin_has_wasi: builtinModules.includes('wasi'),
+            builtin_count: builtinModules.length,
+            tests: {},
+          };
+
+          async function run() {
+            res.tests.bootstrap = typeof process.version === 'string' && process.version.startsWith('v26.') ? 'PASS' : 'FAIL';
+            res.tests.commonjs = typeof require('node:path').join === 'function' ? 'PASS' : 'FAIL';
+            res.tests.buffer = Buffer.from('nodecute').toString('base64') === 'bm9kZWN1dGU=' ? 'PASS' : 'FAIL';
+            const tmp = path.join(os.tmpdir(), `nodecute-p1-${process.pid}.txt`);
+            fs.writeFileSync(tmp, 'p1-ok');
+            const content = fs.readFileSync(tmp, 'utf8');
+            fs.unlinkSync(tmp);
+            res.tests.filesystem = content === 'p1-ok' ? 'PASS' : 'FAIL';
+            const order = [];
+            await new Promise((resolve) => {
+              setTimeout(() => {
+                process.nextTick(() => order.push('nextTick'));
+                Promise.resolve().then(() => order.push('microtask'));
+                setImmediate(() => { order.push('immediate'); resolve(); });
+              }, 0);
+            });
+            res.tests.event_loop = order.join(',') === 'nextTick,microtask,immediate' ? 'PASS' : `FAIL:${order.join(',')}`;
+            const t0 = Date.now();
+            await new Promise((r) => setTimeout(r, 15));
+            res.tests.timers = (Date.now() - t0) >= 10 ? 'PASS' : 'FAIL';
+            const chunks = [];
+            await new Promise((resolve, reject) => {
+              const r = Readable.from(['a', 'b', 'c']);
+              const w = new Writable({ write(c, _e, cb) { chunks.push(c.toString()); cb(); } });
+              w.on('finish', resolve); w.on('error', reject);
+              r.pipe(w);
+            });
+            res.tests.streams = chunks.join('') === 'abc' ? 'PASS' : 'FAIL';
+            const echo = await new Promise((resolve, reject) => {
+              const srv = net.createServer((sock) => sock.pipe(sock));
+              srv.listen(0, '127.0.0.1', () => {
+                const cli = net.connect(srv.address().port, '127.0.0.1', () => cli.end('ping'));
+                let buf = '';
+                cli.on('data', (d) => buf += d.toString());
+                cli.on('end', () => srv.close(() => resolve(buf)));
+                cli.on('error', reject);
+              });
+            });
+            res.tests.networking = echo === 'ping' ? 'PASS' : 'FAIL';
+            const wval = await new Promise((resolve, reject) => {
+              const w = new Worker('const { parentPort } = require("node:worker_threads"); parentPort.postMessage(40 + 2);', { eval: true });
+              w.on('message', resolve); w.on('error', reject);
+            });
+            res.tests.worker_threads = wval === 42 ? 'PASS' : 'FAIL';
+            const cp = execFileSync(process.execPath, ['--no-warnings', '-e', 'process.stdout.write("child-ok")'], { encoding: 'utf8' });
+            res.tests.child_process = cp === 'child-ok' ? 'PASS' : 'FAIL';
+            res.tests.process_lifecycle = typeof process.pid === 'number' && process.pid > 0 ? 'PASS' : 'FAIL';
+            const payload = Buffer.from('nodecute P1 zlib compatibility check '.repeat(10));
+            const gzBack = zlib.gunzipSync(zlib.gzipSync(payload));
+            const dfBack = zlib.inflateSync(zlib.deflateSync(payload));
+            res.tests.zlib_gzip_deflate = (gzBack.equals(payload) && dfBack.equals(payload)) ? 'PASS' : 'FAIL';
+
+            try {
+              const { WASI } = require('node:wasi');
+              res.tests.wasi_api = typeof WASI === 'function' ? 'PASS' : 'FAIL';
+            } catch (e) {
+              res.tests.wasi_api = e.code === 'ERR_UNKNOWN_BUILTIN_MODULE' ? 'EXCLUDED' : `FAIL:${e.code || e.message}`;
+            }
+
+            try {
+              const b = zlib.brotliDecompressSync(zlib.brotliCompressSync(Buffer.from('hello-br')));
+              res.tests.brotli_api = b.toString() === 'hello-br' ? 'PASS' : 'FAIL';
+            } catch (e) {
+              res.tests.brotli_api = e.code === 'ERR_BROTLI_DISABLED' ? 'EXCLUDED' : `FAIL:${e.code || e.message}`;
+            }
+
+            try {
+              const z = zlib.zstdDecompressSync(zlib.zstdCompressSync(Buffer.from('hello-zstd')));
+              res.tests.zstd_api = z.toString() === 'hello-zstd' ? 'PASS' : 'FAIL';
+            } catch (e) {
+              res.tests.zstd_api = e.code === 'ERR_ZSTD_DISABLED' ? 'EXCLUDED' : `FAIL:${e.code || e.message}`;
+            }
+
+            process.stdout.write(JSON.stringify(res));
+          }
+          run().catch((e) => { console.error(e); process.exit(1); });
+          '''
+          cjs_out = run_cmd([str(node_bin), "--no-warnings", "-e", cjs_probe]).stdout
+          probe = json.loads(cjs_out)
+
+          esm_probe = r'''
+          import path from 'node:path';
+          let wasiStatus = 'FAIL';
+          try {
+            const m = await import('node:wasi');
+            wasiStatus = typeof m.WASI === 'function' ? 'PASS' : 'FAIL';
+          } catch (e) {
+            wasiStatus = e.code === 'ERR_UNKNOWN_BUILTIN_MODULE' ? 'EXCLUDED' : `FAIL:${e.code || e.message}`;
+          }
+          process.stdout.write(JSON.stringify({ esm: path.basename('/a/b') === 'b' ? 'PASS' : 'FAIL', wasi_esm: wasiStatus }));
+          '''
+          esm_out = run_cmd([str(node_bin), "--no-warnings", "--input-type=module", "-e", esm_probe]).stdout
+          esm_data = json.loads(esm_out)
+          probe["tests"]["esm"] = esm_data["esm"]
+          probe["tests"]["wasi_esm"] = esm_data["wasi_esm"]
+
+          for core_test in [
+              "bootstrap", "commonjs", "esm", "buffer", "filesystem",
+              "event_loop", "timers", "streams", "networking",
+              "worker_threads", "child_process", "process_lifecycle",
+              "zlib_gzip_deflate",
+          ]:
+              assert probe["tests"][core_test] == "PASS", f"Core test failed: {core_test}={probe['tests'][core_test]}"
+
+          if apply_patches:
+              assert probe["tests"]["wasi_api"] == "EXCLUDED", f"Expected wasi_api EXCLUDED, got {probe['tests']['wasi_api']}"
+              assert probe["tests"]["wasi_esm"] == "EXCLUDED", f"Expected wasi_esm EXCLUDED, got {probe['tests']['wasi_esm']}"
+              assert probe["tests"]["brotli_api"] == "EXCLUDED", f"Expected brotli_api EXCLUDED, got {probe['tests']['brotli_api']}"
+              assert probe["tests"]["zstd_api"] == "EXCLUDED", f"Expected zstd_api EXCLUDED, got {probe['tests']['zstd_api']}"
+              assert not probe["versions"]["uvwasi"]
+              assert not probe["versions"]["brotli"]
+              assert not probe["versions"]["zstd"]
+              assert not probe["builtin_has_wasi"]
+              assert obj_counts["node_wasi"] == 0 and obj_counts["uvwasi"] == 0
+              assert obj_counts["brotli"] == 0 and obj_counts["zstd"] == 0
+              assert nm_counts["wasi"] == 0 and nm_counts["brotli"] == 0 and nm_counts["zstd"] == 0
+              for mod_id, present in hidden_js_checks.items():
+                  assert not present, f"Hidden JS module '{mod_id}' still embedded in node_javascript.cc!"
+
+          result = {
+              "profile": profile,
+              "mode": mode,
+              "apply_patches": apply_patches,
+              "upstream_tag": "v26.15.0",
+              "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+              "environment": {
+                  "os": run_cmd(["bash", "-c", ". /etc/os-release && echo $PRETTY_NAME"]).stdout.strip(),
+                  "gxx": run_cmd(["g++", "--version"]).stdout.splitlines()[0],
+                  "ld": run_cmd(["ld", "--version"]).stdout.splitlines()[0],
+                  "ninja": run_cmd(["ninja", "--version"]).stdout.strip(),
+                  "gzip": run_cmd(["gzip", "--version"]).stdout.splitlines()[0],
+                  "brotli": run_cmd(["brotli", "--version"]).stdout.splitlines()[0],
+                  "zstd": run_cmd(["zstd", "--version"]).stdout.splitlines()[0],
+              },
+              "node_binary": node_metrics,
+              "libnode_binary": libnode_metrics,
+              "physical_elimination": {
+                  "js2c_node_javascript_cc_bytes": js2c_bytes,
+                  "js2c_hidden_modules_present": hidden_js_checks,
+                  "object_counts": obj_counts,
+                  "unstripped_nm_counts": nm_counts,
+                  "linker_map_counts": map_counts,
+              },
+              "runtime": {
+                  "cold_startup_median_ms": round(statistics.median(times_ms), 2),
+                  "peak_rss_kb": peak_rss_kb,
+                  "versions": probe["versions"],
+                  "builtin_has_wasi": probe["builtin_has_wasi"],
+                  "builtin_count": probe["builtin_count"],
+              },
+              "compatibility": probe["tests"],
+          }
+
+          out_path = Path(f"/tmp/p1-result-{profile}.json")
+          out_path.write_text(json.dumps(result, indent=2))
+          print(json.dumps(result, indent=2))
+          PYEOF
+        env:
+          PROFILE: ${{ matrix.profile }}
+          MODE: ${{ matrix.mode }}
+          APPLY_PATCHES: ${{ matrix.apply_patches }}
+
+      - name: Upload P1 benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: p1-result-${{ matrix.profile }}
+          path: /tmp/p1-result-${{ matrix.profile }}.json

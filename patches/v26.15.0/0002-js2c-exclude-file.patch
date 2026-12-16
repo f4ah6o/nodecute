@@ -1,0 +1,208 @@
+diff --git a/configure.py b/configure.py
+index 2c5e7e79..f7885cbc 100755
+--- a/configure.py
++++ b/configure.py
+@@ -1127,6 +1127,12 @@ parser.add_argument('--without-wasi',
+     default=None,
+     help='build without WASI (physically removes lib/wasi.js, node_wasi.cc, and uvwasi)')
+ 
++parser.add_argument('--js2c-exclude-file',
++    action='store',
++    dest='js2c_exclude_file',
++    default=None,
++    help='optional newline-separated list of lib/ JS paths or prefixes to exclude from js2c')
++
+ parser.add_argument('--experimental-quic',
+     action='store_true',
+     dest='experimental_quic',
+@@ -1948,10 +1954,76 @@ def gcc_version_ge(version_checked):
+   return True
+ 
+ def configure_node_lib_files(o):
+-  files = SearchFiles('lib', 'js')
++  o['variables']['node_library_files'] = SearchFiles('lib', 'js')
++
++def configure_js2c_excludes(o):
++  excludes = set()
+   if options.without_wasi:
+-    files = [f for f in files if f != 'lib/wasi.js']
+-  o['variables']['node_library_files'] = files
++    excludes.add('lib/wasi.js')
++  if options.without_sqlite:
++    excludes.add('lib/sqlite.js')
++    excludes.add('lib/internal/inspector/webstorage.js')
++  if o['variables'].get('node_use_ffi') == 'false':
++    excludes.update([
++      'lib/ffi.js',
++      'lib/internal/ffi-shared-buffer.js',
++      'lib/internal/ffi/fast-api.js',
++    ])
++  if o['variables'].get('v8_enable_inspector') == 0:
++    excludes.update([
++      'lib/inspector.js',
++      'lib/inspector/promises.js',
++      'lib/internal/inspector/network.js',
++      'lib/internal/inspector/network_http.js',
++      'lib/internal/inspector/network_http2.js',
++      'lib/internal/inspector/network_undici.js',
++      'lib/internal/inspector/network_resources.js',
++      'lib/internal/inspector/webstorage.js',
++      'lib/internal/inspector_async_hook.js',
++      'lib/internal/inspector_network_tracking.js',
++    ])
++  if options.without_ssl:
++    excludes.update([
++      'lib/crypto.js',
++      'lib/crypto/promises.js',
++      'lib/https.js',
++      'lib/http2.js',
++      'lib/tls.js',
++      'lib/_tls_common.js',
++      'lib/_tls_wrap.js',
++      'lib/internal/crypto/',
++      'lib/internal/debugger/',
++      'lib/internal/tls/',
++      'lib/internal/http2/core.js',
++      'lib/internal/http2/compat.js',
++    ])
++  if options.js2c_exclude_file:
++    with open(options.js2c_exclude_file, 'r', encoding='utf-8') as f:
++      for raw in f:
++        line = raw.strip()
++        if line and not line.startswith('#'):
++          excludes.add(line)
++
++  sorted_excludes = sorted(excludes)
++  if sorted_excludes:
++    exclude_path = 'node_js2c_excludes.txt'
++    with open(exclude_path, 'w', encoding='utf-8') as f:
++      for item in sorted_excludes:
++        f.write(item + '\n')
++    o['variables']['node_js2c_exclude_file'] = exclude_path
++    def is_excluded(path):
++      for ex in sorted_excludes:
++        if ex.endswith('/'):
++          if path.startswith(ex):
++            return True
++        elif path == ex:
++          return True
++      return False
++    o['variables']['node_library_files'] = [
++      f for f in o['variables']['node_library_files'] if not is_excluded(f)
++    ]
++  else:
++    o['variables']['node_js2c_exclude_file'] = ''
+ 
+ def configure_node_cctest_sources(o):
+   o['variables']['node_cctest_sources'] = [] + \
+@@ -3100,6 +3172,7 @@ configure_dtls(output)
+ configure_intl(output)
+ configure_static(output)
+ configure_inspector(output)
++configure_js2c_excludes(output)
+ configure_section_file(output)
+ 
+ # remove builtins that have been disabled
+diff --git a/node.gyp b/node.gyp
+index 8bd6edd4..b60ea1f8 100644
+--- a/node.gyp
++++ b/node.gyp
+@@ -47,6 +47,7 @@
+     'node_use_dtls%': 'false',
+     'node_use_sqlite%': 'true',
+     'node_use_wasi%': 'true',
++    'node_js2c_exclude_file%': '',
+     'node_use_ffi%': 'false',
+     'node_use_v8_platform%': 'true',
+     'node_enable_v8_vtunejit%': 'false',
+@@ -1084,10 +1085,13 @@
+                 '<@(deps_files)',
+               ],
+             }],
+-            [ 'node_use_wasi=="false"', {
++            [ 'node_js2c_exclude_file!=""', {
++              'inputs': [
++                '<(node_js2c_exclude_file)',
++              ],
+               'action': [
+-                '--exclude',
+-                'lib/wasi.js',
++                '--exclude-file',
++                '<(node_js2c_exclude_file)',
+               ],
+             }],
+           ],
+diff --git a/tools/js2c.cc b/tools/js2c.cc
+index fbc535ce..356c1006 100644
+--- a/tools/js2c.cc
++++ b/tools/js2c.cc
+@@ -4,6 +4,7 @@
+ #include <cctype>
+ #include <cstdarg>
+ #include <cstdio>
++#include <fstream>
+ #include <functional>
+ #include <map>
+ #include <string>
+@@ -892,6 +893,26 @@ int Main(int argc, char* argv[]) {
+         return 1;
+       }
+       excluded_files.emplace_back(argv[++i]);
++    } else if (arg == "--exclude-file") {
++      if (i == argc - 1) {
++        fprintf(stderr, "--exclude-file must be followed by a path\n");
++        return 1;
++      }
++      std::ifstream in(argv[++i]);
++      if (!in.is_open()) {
++        fprintf(stderr, "Cannot open --exclude-file: %s\n", argv[i]);
++        return 1;
++      }
++      std::string line;
++      while (std::getline(in, line)) {
++        if (!line.empty() && line.back() == '\r') {
++          line.pop_back();
++        }
++        if (line.empty() || line[0] == '#') {
++          continue;
++        }
++        excluded_files.emplace_back(line);
++      }
+     } else {
+       args.emplace_back(argv[i]);
+     }
+@@ -956,17 +977,24 @@ int Main(int argc, char* argv[]) {
+     mjs_it->second.erase(it);
+   }
+ 
+-  for (const auto& excluded : excluded_files) {
+-    auto js_ex = std::find(js_it->second.begin(), js_it->second.end(), excluded);
+-    if (js_ex != js_it->second.end()) {
+-      js_it->second.erase(js_ex);
+-    }
+-    auto mjs_ex =
+-        std::find(mjs_it->second.begin(), mjs_it->second.end(), excluded);
+-    if (mjs_ex != mjs_it->second.end()) {
+-      mjs_it->second.erase(mjs_ex);
++  auto matches_excluded = [&excluded_files](const std::string& path) {
++    for (const auto& excluded : excluded_files) {
++      if (!excluded.empty() && excluded.back() == '/') {
++        if (path.rfind(excluded, 0) == 0) {
++          return true;
++        }
++      } else if (path == excluded) {
++        return true;
++      }
+     }
+-  }
++    return false;
++  };
++  js_it->second.erase(
++      std::remove_if(js_it->second.begin(), js_it->second.end(), matches_excluded),
++      js_it->second.end());
++  mjs_it->second.erase(
++      std::remove_if(mjs_it->second.begin(), mjs_it->second.end(), matches_excluded),
++      mjs_it->second.end());
+ 
+   std::sort(js_it->second.begin(), js_it->second.end());
+   std::sort(mjs_it->second.begin(), mjs_it->second.end());
