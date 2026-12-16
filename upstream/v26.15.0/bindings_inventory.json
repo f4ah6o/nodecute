@@ -1,0 +1,34 @@
+{
+  "upstream_tag": "v26.15.0",
+  "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+  "total_bindings": 73,
+  "unconditional_count": 63,
+  "conditional_count": 10,
+  "bootstrap_bindings": [
+    "async_context_frame", "async_wrap", "blob", "block_list", "buffer",
+    "builtins", "cares_wrap", "cjs_lexer", "config", "constants", "contextify",
+    "credentials", "crypto", "diagnostics_channel", "encoding_binding",
+    "errors", "fs", "fs_dir", "fs_event_wrap", "heap_utils", "http2",
+    "http_parser", "icu", "inspector", "internal_only_v8", "ipc_serdes",
+    "js_stream", "messaging", "mksnapshot", "module_wrap", "modules",
+    "options", "os", "performance", "permission", "pipe_wrap",
+    "process_methods", "process_wrap", "profiler", "report", "sea", "serdes",
+    "signal_wrap", "spawn_sync", "stream_wrap", "string_decoder", "symbols",
+    "task_queue", "tcp_wrap", "timers", "tls_wrap", "trace_events", "tty_wrap",
+    "types", "udp_wrap", "url", "url_pattern", "util", "uv", "v8",
+    "wasm_web_api", "watchdog", "webstorage", "worker", "zlib"
+  ],
+  "conditional_bindings": [
+    {"name": "crypto", "guard_macro": "HAVE_OPENSSL", "per_isolate_init": false, "in_bootstrap_closure": true},
+    {"name": "tls_wrap", "guard_macro": "HAVE_OPENSSL", "per_isolate_init": false, "in_bootstrap_closure": true},
+    {"name": "icu", "guard_macro": "NODE_HAVE_I18N_SUPPORT", "per_isolate_init": false, "in_bootstrap_closure": true},
+    {"name": "profiler", "guard_macro": "HAVE_INSPECTOR", "per_isolate_init": false, "in_bootstrap_closure": true},
+    {"name": "debug", "guard_macro": "DEBUG", "per_isolate_init": false, "in_bootstrap_closure": false},
+    {"name": "dtls", "guard_macro": "HAVE_OPENSSL && HAVE_DTLS", "per_isolate_init": false, "in_bootstrap_closure": false},
+    {"name": "quic", "guard_macro": "HAVE_OPENSSL && OPENSSL_NO_QUIC != 1", "per_isolate_init": false, "in_bootstrap_closure": false},
+    {"name": "sqlite", "guard_macro": "HAVE_SQLITE", "per_isolate_init": false, "in_bootstrap_closure": false},
+    {"name": "webstorage", "guard_macro": "HAVE_SQLITE", "per_isolate_init": false, "in_bootstrap_closure": true},
+    {"name": "ffi", "guard_macro": "HAVE_FFI", "per_isolate_init": false, "in_bootstrap_closure": false}
+  ],
+  "unconditional_outside_bootstrap": ["locks", "stream_pipe", "wasi"]
+}

@@ -1,0 +1,249 @@
+diff --git a/configure.py b/configure.py
+index ecd32518..2c5e7e79 100755
+--- a/configure.py
++++ b/configure.py
+@@ -1121,6 +1121,12 @@ parser.add_argument('--without-ffi',
+     default=None,
+     help='build without FFI (Foreign Function Interface) support')
+ 
++parser.add_argument('--without-wasi',
++    action='store_true',
++    dest='without_wasi',
++    default=None,
++    help='build without WASI (physically removes lib/wasi.js, node_wasi.cc, and uvwasi)')
++
+ parser.add_argument('--experimental-quic',
+     action='store_true',
+     dest='experimental_quic',
+@@ -1942,7 +1948,10 @@ def gcc_version_ge(version_checked):
+   return True
+ 
+ def configure_node_lib_files(o):
+-  o['variables']['node_library_files'] = SearchFiles('lib', 'js')
++  files = SearchFiles('lib', 'js')
++  if options.without_wasi:
++    files = [f for f in files if f != 'lib/wasi.js']
++  o['variables']['node_library_files'] = files
+ 
+ def configure_node_cctest_sources(o):
+   o['variables']['node_cctest_sources'] = [] + \
+@@ -2482,6 +2491,15 @@ def configure_sqlite(o):
+ 
+   configure_library('sqlite', o, pkgname='sqlite3', with_separate_include_var=True)
+ 
++def configure_wasi(o):
++  o['variables']['node_use_wasi'] = b(not options.without_wasi)
++  if options.without_wasi:
++    if options.shared_uvwasi:
++      error('--without-wasi is incompatible with --shared-uvwasi')
++    return
++
++  configure_library('uvwasi', o)
++
+ def bundled_ffi_supported(os_name, target_arch):
+   if target_arch == 'x86':
+     target_arch = 'ia32'
+@@ -3073,7 +3091,7 @@ configure_perfetto(output);
+ configure_sqlite(output);
+ configure_ffi(output);
+ configure_library('temporal_capi', output)
+-configure_library('uvwasi', output)
++configure_wasi(output)
+ configure_library('zstd', output, pkgname='libzstd')
+ configure_v8(output, configurations)
+ configure_openssl(output)
+diff --git a/node.gyp b/node.gyp
+index 5334b8a7..2e8f2e51 100644
+--- a/node.gyp
++++ b/node.gyp
+@@ -46,6 +46,7 @@
+     'node_use_quic%': 'false',
+     'node_use_dtls%': 'false',
+     'node_use_sqlite%': 'true',
++    'node_use_wasi%': 'true',
+     'node_use_ffi%': 'false',
+     'node_use_v8_platform%': 'true',
+     'node_enable_v8_vtunejit%': 'false',
+@@ -175,7 +176,6 @@
+       'src/node_url_pattern.cc',
+       'src/node_util.cc',
+       'src/node_v8.cc',
+-      'src/node_wasi.cc',
+       'src/node_wasm_web_api.cc',
+       'src/node_watchdog.cc',
+       'src/node_worker.cc',
+@@ -304,7 +304,6 @@
+       'src/node_version.h',
+       'src/node_v8.h',
+       'src/node_v8_platform-inl.h',
+-      'src/node_wasi.h',
+       'src/node_watchdog.h',
+       'src/node_worker.h',
+       'src/path.h',
+@@ -487,6 +486,10 @@
+       'src/node_sqlite.h',
+       'src/node_webstorage.h',
+     ],
++    'node_wasi_sources': [
++      'src/node_wasi.cc',
++      'src/node_wasi.h',
++    ],
+     'node_ffi_sources': [
+       'src/node_ffi.cc',
+       'src/node_ffi.h',
+@@ -927,6 +930,11 @@
+             '<@(node_sqlite_sources)',
+           ],
+         }],
++        [ 'node_use_wasi=="true"', {
++          'sources': [
++            '<@(node_wasi_sources)',
++          ],
++        }],
+         [ 'node_use_ffi=="true"', {
+           'sources': [
+             '<@(node_ffi_sources)',
+@@ -1320,7 +1328,7 @@
+             'deps/nbytes/nbytes.gyp:nbytes',
+           ],
+         }],
+-        [ 'node_shared_uvwasi=="false"', {
++        [ 'node_use_wasi=="true" and node_shared_uvwasi=="false"', {
+           'dependencies': [ 'deps/uvwasi/uvwasi.gyp:uvwasi' ],
+           'include_dirs': [ 'deps/uvwasi/include' ],
+         }],
+diff --git a/node.gypi b/node.gypi
+index 3ca9d463..559c6c90 100644
+--- a/node.gypi
++++ b/node.gypi
+@@ -231,7 +231,7 @@
+       ],
+     }],
+ 
+-    [ 'node_shared_uvwasi=="false"', {
++    [ 'node_use_wasi=="true" and node_shared_uvwasi=="false"', {
+       'dependencies': [ 'deps/uvwasi/uvwasi.gyp:uvwasi' ],
+     }],
+ 
+@@ -465,6 +465,11 @@
+     }, {
+       'defines': [ 'HAVE_SQLITE=0' ]
+     }],
++    [ 'node_use_wasi=="true"', {
++      'defines': [ 'HAVE_WASI=1' ],
++    }, {
++      'defines': [ 'HAVE_WASI=0' ]
++    }],
+     [ 'node_use_ffi=="true"', {
+       'defines': [ 'HAVE_FFI=1' ],
+     }, {
+diff --git a/src/node_binding.cc b/src/node_binding.cc
+index ee6bc6d6..d7373425 100644
+--- a/src/node_binding.cc
++++ b/src/node_binding.cc
+@@ -110,7 +110,6 @@
+   V(util)                                                                      \
+   V(uv)                                                                        \
+   V(v8)                                                                        \
+-  V(wasi)                                                                      \
+   V(wasm_web_api)                                                              \
+   V(watchdog)                                                                  \
+   V(worker)                                                                    \
+@@ -125,7 +124,8 @@
+   NODE_BUILTIN_DTLS_BINDINGS(V)                                                \
+   NODE_BUILTIN_QUIC_BINDINGS(V)                                                \
+   NODE_BUILTIN_SQLITE_BINDINGS(V)                                              \
+-  NODE_BUILTIN_FFI_BINDINGS(V)
++  NODE_BUILTIN_FFI_BINDINGS(V)                                                 \
++  NODE_BUILTIN_WASI_BINDINGS(V)
+ 
+ // This is used to load built-in bindings. Instead of using
+ // __attribute__((constructor)), we call the _register_<modname>
+diff --git a/src/node_binding.h b/src/node_binding.h
+index 5c2a58ca..160074a3 100644
+--- a/src/node_binding.h
++++ b/src/node_binding.h
+@@ -58,6 +58,12 @@ static_assert(static_cast<int>(NM_F_LINKED) ==
+ #define NODE_BUILTIN_FFI_BINDINGS(V)
+ #endif
+ 
++#if HAVE_WASI
++#define NODE_BUILTIN_WASI_BINDINGS(V) V(wasi)
++#else
++#define NODE_BUILTIN_WASI_BINDINGS(V)
++#endif
++
+ #define NODE_BINDINGS_WITH_PER_ISOLATE_INIT(V)                                 \
+   V(async_wrap)                                                                \
+   V(blob)                                                                      \
+diff --git a/src/node_builtins.cc b/src/node_builtins.cc
+index c58fa008..1663d2fa 100644
+--- a/src/node_builtins.cc
++++ b/src/node_builtins.cc
+@@ -167,7 +167,9 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
+         "stream/iter",      // Experimental.
+         "sys",              // Deprecated.
+         "vfs",              // Experimental.
++#if HAVE_WASI
+         "wasi",             // Experimental.
++#endif  // HAVE_WASI
+         "zlib/iter",        // Experimental.
+ #if !HAVE_SQLITE
+         "internal/webstorage",  // Experimental.
+diff --git a/src/node_metadata.cc b/src/node_metadata.cc
+index 0f3a7610..7f9df60d 100644
+--- a/src/node_metadata.cc
++++ b/src/node_metadata.cc
+@@ -21,7 +21,9 @@
+ #include "undici_version.h"
+ #include "util.h"
+ #include "uv.h"
++#if HAVE_WASI
+ #include "uvwasi.h"
++#endif  // HAVE_WASI
+ #include "v8.h"
+ #include "zstd.h"
+ 
+@@ -143,7 +145,9 @@ Metadata::Versions::Versions() {
+ 
+   acorn = ACORN_VERSION;
+   merve = MERVE_VERSION;
++#if HAVE_WASI
+   uvwasi = UVWASI_VERSION_STRING;
++#endif  // HAVE_WASI
+   zstd = ZSTD_VERSION_STRING;
+ 
+ #ifndef NODE_SHARED_BUILTIN_AMARO_DIST_INDEX_PATH
+diff --git a/src/node_metadata.h b/src/node_metadata.h
+index 57043a03..a41c90a2 100644
+--- a/src/node_metadata.h
++++ b/src/node_metadata.h
+@@ -54,7 +54,6 @@ namespace node {
+   V(nghttp2)                                                                   \
+   V(napi)                                                                      \
+   V(llhttp)                                                                    \
+-  V(uvwasi)                                                                    \
+   V(acorn)                                                                     \
+   V(simdjson)                                                                  \
+   V(simdutf)                                                                   \
+@@ -88,6 +87,12 @@ namespace node {
+ #define NODE_VERSIONS_KEY_SQLITE(V)
+ #endif
+ 
++#if HAVE_WASI
++#define NODE_VERSIONS_KEY_WASI(V) V(uvwasi)
++#else
++#define NODE_VERSIONS_KEY_WASI(V)
++#endif
++
+ #if HAVE_FFI
+ #define NODE_VERSIONS_KEY_LIBFFI(V) V(libffi)
+ #else
+@@ -105,6 +110,7 @@ namespace node {
+   NODE_VERSIONS_KEY_CRYPTO(V)                                                  \
+   NODE_VERSIONS_KEY_INTL(V)                                                    \
+   NODE_VERSIONS_KEY_SQLITE(V)                                                  \
++  NODE_VERSIONS_KEY_WASI(V)                                                    \
+   NODE_VERSIONS_KEY_LIBFFI(V)                                                  \
+   NODE_VERSIONS_KEY_LIEF(V)
+ 

@@ -1,0 +1,132 @@
+///|
+#derive(Eq, Debug)
+pub(all) struct ProfileSpec {
+  name : String
+  include_caps : Array[String]
+  exclude_caps : Array[String]
+  shared : Bool
+  lto : Bool
+  strip : Bool
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct ResolvedPlan {
+  profile_name : String
+  upstream_tag : String
+  upstream_commit : String
+  included : Array[String]
+  excluded : Array[String]
+  shared : Bool
+  lto : Bool
+  strip : Bool
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) enum ResolveError {
+  UnknownCapability(String)
+  MandatoryExcluded(String)
+  ExcludeConflict(String, String, Array[String])
+  UnverifiedRemoval(String)
+}
+
+///|
+/// Resolve a declarative profile into a deterministic capability set.
+/// Rejects unknown IDs, mandatory exclusions, dependency conflicts (with path),
+/// and unverified removals rather than silently accepting unsupported builds.
+pub fn resolve(
+  reg : @capability.Registry,
+  profile : ProfileSpec,
+) -> Result[ResolvedPlan, ResolveError] {
+  for id in profile.include_caps {
+    if reg.find(id) is None {
+      return Err(UnknownCapability(id))
+    }
+  }
+  for id in profile.exclude_caps {
+    match reg.find(id) {
+      None => return Err(UnknownCapability(id))
+      Some(cap) => {
+        if cap.mandatory {
+          return Err(MandatoryExcluded(id))
+        }
+        match cap.removal {
+          Unverified => return Err(UnverifiedRemoval(id))
+          _ => ()
+        }
+      }
+    }
+  }
+
+  let g = @graph.DepGraph::from_registry(reg)
+  let roots : Array[String] = []
+  for m in reg.mandatory_ids() {
+    roots.push(m)
+  }
+  for id in profile.include_caps {
+    roots.push(id)
+  }
+  let closure = g.transitive_closure(roots)
+
+  // Check for conflicts between explicit exclusions and required transitive deps.
+  let sorted_excludes : Array[String] = []
+  for ex in profile.exclude_caps {
+    sorted_excludes.push(ex)
+  }
+  sorted_excludes.sort_by(fn(a, b) { a.lexical_compare(b) })
+  for ex in sorted_excludes {
+    if closure.contains(ex) {
+      for r in roots {
+        match g.find_path(r, ex) {
+          Some(path) => return Err(ExcludeConflict(ex, r, path))
+          None => ()
+        }
+      }
+      return Err(ExcludeConflict(ex, "bootstrap", [ex]))
+    }
+  }
+
+  // Remaining capabilities not in explicit excludes are included unless
+  // explicitly excluded (conservative default: do not silently drop unrequested
+  // unverified capabilities).
+  let included_map : Map[String, Bool] = Map([])
+  for id in closure {
+    included_map.set(id, true)
+  }
+  for id in reg.all_ids() {
+    if !sorted_excludes.contains(id) {
+      included_map.set(id, true)
+    }
+  }
+  let included : Array[String] = []
+  for id in reg.all_ids() {
+    if included_map.contains(id) {
+      included.push(id)
+    }
+  }
+  included.sort_by(fn(a, b) { a.lexical_compare(b) })
+
+  Ok({
+    profile_name: profile.name,
+    upstream_tag: reg.upstream_tag,
+    upstream_commit: reg.upstream_commit,
+    included,
+    excluded: sorted_excludes,
+    shared: profile.shared,
+    lto: profile.lto,
+    strip: profile.strip,
+  })
+}
+
+///|
+pub fn ResolveError::message(self : ResolveError) -> String {
+  match self {
+    UnknownCapability(id) => "unknown capability: " + id
+    MandatoryExcluded(id) => "cannot exclude mandatory bootstrap capability: " + id
+    ExcludeConflict(ex, req_by, path) =>
+      "cannot exclude '" + ex + "': required by '" + req_by + "' via " + path.join(" -> ")
+    UnverifiedRemoval(id) =>
+      "cannot exclude unverified capability '" + id + "' (physical elimination not yet verified)"
+  }
+}

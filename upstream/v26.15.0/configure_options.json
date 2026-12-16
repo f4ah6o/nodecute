@@ -1,0 +1,156 @@
+{
+  "upstream_tag": "v26.15.0",
+  "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+  "selective_removal_options": [
+    {
+      "flag": "--without-ssl",
+      "removes_native_dep": ["deps/openssl", "deps/ncrypto"],
+      "removes_cpp_bindings": ["crypto", "tls_wrap", "quic", "dtls"],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": true,
+      "notes": "Disables crypto, https, tls, quic, dtls, and inspector; JS files remain embedded in node_javascript.cc."
+    },
+    {
+      "flag": "--without-inspector",
+      "removes_native_dep": ["deps/inspector_protocol"],
+      "removes_cpp_bindings": ["profiler"],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": true,
+      "notes": "Disables V8 inspector protocol; lib/inspector.js remains embedded in node_javascript.cc."
+    },
+    {
+      "flag": "--without-intl",
+      "removes_native_dep": ["deps/icu-small"],
+      "removes_cpp_bindings": ["icu"],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": false,
+      "notes": "Equivalent to --with-intl=none; removes ICU data (~31.6 MB source) and NODE_HAVE_I18N_SUPPORT."
+    },
+    {
+      "flag": "--without-sqlite",
+      "removes_native_dep": ["deps/sqlite"],
+      "removes_cpp_bindings": ["sqlite", "webstorage"],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": true,
+      "notes": "Removes deps/sqlite and src/node_sqlite.cc + src/node_webstorage.cc; lib/sqlite.js remains embedded via SearchFiles('lib', 'js')."
+    },
+    {
+      "flag": "--without-ffi",
+      "removes_native_dep": ["deps/libffi"],
+      "removes_cpp_bindings": ["ffi"],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": true,
+      "notes": "Removes deps/libffi and src/node_ffi.cc; lib/ffi.js remains embedded."
+    },
+    {
+      "flag": "--without-amaro",
+      "removes_native_dep": ["deps/amaro"],
+      "removes_cpp_bindings": [],
+      "removes_js_from_js2c": true,
+      "runtime_js_hidden": true,
+      "notes": "Omits bundled Amaro TypeScript stripping module."
+    },
+    {
+      "flag": "--without-lief",
+      "removes_native_dep": ["deps/LIEF"],
+      "removes_cpp_bindings": [],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": false,
+      "notes": "Removes deps/LIEF executable instrumentation library used for SEA building."
+    },
+    {
+      "flag": "--without-npm",
+      "removes_native_dep": ["deps/npm"],
+      "removes_cpp_bindings": [],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": false,
+      "notes": "Skips installing bundled npm CLI (distribution size reduction, not binary size)."
+    },
+    {
+      "flag": "--without-node-snapshot",
+      "removes_native_dep": [],
+      "removes_cpp_bindings": [],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": false,
+      "notes": "Disables embedded V8 startup snapshot blob (smaller binary, slower startup)."
+    },
+    {
+      "flag": "--without-node-code-cache",
+      "removes_native_dep": [],
+      "removes_cpp_bindings": [],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": false,
+      "notes": "Disables embedded V8 bytecode cache for builtins."
+    },
+    {
+      "flag": "--disable-single-executable-application",
+      "removes_native_dep": ["deps/postject"],
+      "removes_cpp_bindings": [],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": false,
+      "notes": "Disables SEA support (node:sea)."
+    },
+    {
+      "flag": "--without-node-options",
+      "removes_native_dep": [],
+      "removes_cpp_bindings": [],
+      "removes_js_from_js2c": false,
+      "runtime_js_hidden": false,
+      "notes": "Disables NODE_OPTIONS environment variable parsing."
+    }
+  ],
+  "build_and_v8_options": [
+    "--shared",
+    "--enable-lto",
+    "--enable-thin-lto",
+    "--v8-lite-mode",
+    "--v8-disable-maglev",
+    "--v8-disable-object-print",
+    "--v8-disable-temporal-support",
+    "--v8-enable-snapshot-compression",
+    "--experimental-enable-pointer-compression",
+    "--no-browser-globals"
+  ],
+  "missing_upstream_options_candidates": [
+    {
+      "capability": "wasi",
+      "native_dep": "deps/uvwasi",
+      "cpp_binding": "wasi",
+      "js_modules": ["lib/wasi.js"],
+      "bootstrap_coupled": false,
+      "poc_patch": "patches/v26.15.0/0001-without-wasi.patch"
+    },
+    {
+      "capability": "http2",
+      "native_dep": "deps/nghttp2",
+      "cpp_binding": "http2",
+      "js_modules": ["lib/http2.js", "lib/internal/http2/compat.js", "lib/internal/http2/core.js", "lib/internal/http2/util.js"],
+      "bootstrap_coupled": true,
+      "coupling_reason": "lib/internal/inspector_network_tracking.js -> lib/internal/inspector/network_http2.js calls internalBinding('http2'); lib/internal/quic/quic.js requires internal/http2/util."
+    },
+    {
+      "capability": "compression_zstd",
+      "native_dep": "deps/zstd",
+      "cpp_binding": "zlib",
+      "js_modules": ["lib/zlib.js", "lib/internal/zlib.js"],
+      "bootstrap_coupled": true,
+      "coupling_reason": "Shared inside src/node_zlib.cc alongside zlib and brotli."
+    },
+    {
+      "capability": "compression_brotli",
+      "native_dep": "deps/brotli",
+      "cpp_binding": "zlib",
+      "js_modules": ["lib/zlib.js", "lib/internal/zlib.js"],
+      "bootstrap_coupled": true,
+      "coupling_reason": "Shared inside src/node_zlib.cc alongside zlib and zstd."
+    },
+    {
+      "capability": "dns_cares",
+      "native_dep": "deps/cares",
+      "cpp_binding": "cares_wrap",
+      "js_modules": ["lib/dns.js", "lib/dns/promises.js", "lib/internal/dns/*"],
+      "bootstrap_coupled": true,
+      "coupling_reason": "Reachable from lib/net.js and bootstrap web/fetch paths."
+    }
+  ]
+}

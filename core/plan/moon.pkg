@@ -1,0 +1,4 @@
+import {
+  "f4ah6o/nodecute/core/capability",
+  "f4ah6o/nodecute/core/resolver",
+}
