@@ -53,7 +53,7 @@ index ecd32518..2c5e7e79 100755
  configure_v8(output, configurations)
  configure_openssl(output)
 diff --git a/node.gyp b/node.gyp
-index 5334b8a7..2e8f2e51 100644
+index 5334b8a7..8bd6edd4 100644
 --- a/node.gyp
 +++ b/node.gyp
 @@ -46,6 +46,7 @@
@@ -103,7 +103,20 @@ index 5334b8a7..2e8f2e51 100644
          [ 'node_use_ffi=="true"', {
            'sources': [
              '<@(node_ffi_sources)',
-@@ -1320,7 +1328,7 @@
+@@ -1076,6 +1084,12 @@
+                 '<@(deps_files)',
+               ],
+             }],
++            [ 'node_use_wasi=="false"', {
++              'action': [
++                '--exclude',
++                'lib/wasi.js',
++              ],
++            }],
+           ],
+           'outputs': [
+             '<(SHARED_INTERMEDIATE_DIR)/node_javascript.cc',
+@@ -1320,7 +1334,7 @@
              'deps/nbytes/nbytes.gyp:nbytes',
            ],
          }],
@@ -246,4 +259,48 @@ index 57043a03..a41c90a2 100644
 +  NODE_VERSIONS_KEY_WASI(V)                                                    \
    NODE_VERSIONS_KEY_LIBFFI(V)                                                  \
    NODE_VERSIONS_KEY_LIEF(V)
+ 
+diff --git a/tools/js2c.cc b/tools/js2c.cc
+index 2cb09f8e..fbc535ce 100644
+--- a/tools/js2c.cc
++++ b/tools/js2c.cc
+@@ -874,6 +874,7 @@ int Main(int argc, char* argv[]) {
+ 
+   std::vector<std::string> args;
+   args.reserve(argc);
++  std::vector<std::string> excluded_files;
+   std::string root_dir;
+   for (int i = 1; i < argc; ++i) {
+     std::string arg(argv[i]);
+@@ -885,6 +886,12 @@ int Main(int argc, char* argv[]) {
+         return 1;
+       }
+       root_dir = argv[++i];
++    } else if (arg == "--exclude") {
++      if (i == argc - 1) {
++        fprintf(stderr, "--exclude must be followed by a path\n");
++        return 1;
++      }
++      excluded_files.emplace_back(argv[++i]);
+     } else {
+       args.emplace_back(argv[i]);
+     }
+@@ -949,6 +956,18 @@ int Main(int argc, char* argv[]) {
+     mjs_it->second.erase(it);
+   }
+ 
++  for (const auto& excluded : excluded_files) {
++    auto js_ex = std::find(js_it->second.begin(), js_it->second.end(), excluded);
++    if (js_ex != js_it->second.end()) {
++      js_it->second.erase(js_ex);
++    }
++    auto mjs_ex =
++        std::find(mjs_it->second.begin(), mjs_it->second.end(), excluded);
++    if (mjs_ex != mjs_it->second.end()) {
++      mjs_it->second.erase(mjs_ex);
++    }
++  }
++
+   std::sort(js_it->second.begin(), js_it->second.end());
+   std::sort(mjs_it->second.begin(), mjs_it->second.end());
  

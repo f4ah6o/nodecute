@@ -166,12 +166,11 @@ jobs:
           m_rss = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", rss_out)
           peak_rss_kb = int(m_rss.group(1)) if m_rss else None
 
-          # 3. Physical elimination checks (unstripped binary, linker map, object inventory, js2c output)
-          js2c_cc = src / "out/Release/obj/gen/node_javascript.cc"
-          js2c_has_wasi = False
-          if js2c_cc.exists():
-              js2c_txt = js2c_cc.read_text(errors="ignore")
-              js2c_has_wasi = bool(re.search(r'"wasi"|lib/wasi\.js|wasi_raw', js2c_txt))
+          # 3. Physical elimination checks (js2c output, compiled objects, linker map, unstripped/stripped binary)
+          js2c_cc = next((src / "out/Release").rglob("node_javascript.cc"), None)
+          assert js2c_cc is not None, "node_javascript.cc not found under out/Release!"
+          js2c_txt = js2c_cc.read_text(errors="ignore")
+          js2c_has_wasi = bool(re.search(r'"wasi"|lib/wasi\.js|wasi_raw', js2c_txt))
 
           obj_node_wasi = sorted(str(p.relative_to(src)) for p in (src / "out/Release").rglob("*node_wasi*"))
           obj_uvwasi = sorted(str(p.relative_to(src)) for p in (src / "out/Release").rglob("*uvwasi*"))
@@ -210,6 +209,7 @@ jobs:
           wasi_esm = run_json([str(bin_path), "--no-warnings", "--input-type=module", "-e", wasi_esm_script])
 
           physical_elimination = {
+              "js2c_node_javascript_cc_path": str(js2c_cc.relative_to(src)),
               "js2c_node_javascript_cc_has_wasi": js2c_has_wasi,
               "compiled_node_wasi_objects": obj_node_wasi,
               "compiled_uvwasi_objects": obj_uvwasi,
@@ -257,7 +257,7 @@ jobs:
               });
 
               await run("commonjs", async () => {
-                const req = createRequire(__filename || path.join(process.cwd(), "index.js"));
+                const req = createRequire(path.join(process.cwd(), "index.js"));
                 const p = req("node:path");
                 assert.strictEqual(p.join("a", "b"), "a/b");
               });
@@ -282,11 +282,13 @@ jobs:
               });
 
               await run("event_loop", async () => {
-                const order = [];
-                await new Promise((resolve) => {
-                  setImmediate(() => { order.push("immediate"); resolve(); });
-                  process.nextTick(() => order.push("nextTick"));
-                  queueMicrotask(() => order.push("microtask"));
+                const order = await new Promise((resolve) => {
+                  setTimeout(() => {
+                    const o = [];
+                    setImmediate(() => { o.push("immediate"); resolve(o); });
+                    process.nextTick(() => o.push("nextTick"));
+                    queueMicrotask(() => o.push("microtask"));
+                  }, 0);
                 });
                 assert.strictEqual(order[0], "nextTick");
                 assert.strictEqual(order[1], "microtask");
