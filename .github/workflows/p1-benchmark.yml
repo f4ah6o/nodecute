@@ -45,6 +45,7 @@ jobs:
           key: ccache-v26.15.0-${{ matrix.profile }}-${{ hashFiles('patches/v26.15.0/*.patch') }}
           restore-keys: |
             ccache-v26.15.0-${{ matrix.profile }}-
+            ccache-v26.15.0-upstream-minimal-libnode-
             ccache-v26.15.0-cute-minimal-
             ccache-v26.15.0-upstream-minimal-
             ccache-v26.15.0-
@@ -69,12 +70,13 @@ jobs:
           CC: "ccache gcc"
           CXX: "ccache g++"
           CCACHE_MAXSIZE: "4G"
-          LDFLAGS: "-Wl,-Map=/tmp/node-src/out/Release/node.map"
+          LDFLAGS: "-Wl,-Map=/tmp/node-src/out/Release/node.map -Wl,--no-keep-memory -Wl,--reduce-memory-overheads"
         run: |
           cd /tmp/node-src
           ccache -z
           python3 ./configure.py --ninja ${{ matrix.flags }}
-          ninja -C out/Release node -j"$(nproc)"
+          JOBS=$(( $(nproc) > 2 ? $(nproc) - 1 : 1 ))
+          ninja -C out/Release node -j"$JOBS"
           ccache -s
 
       - name: Measure sizes, physical elimination & differential compatibility
