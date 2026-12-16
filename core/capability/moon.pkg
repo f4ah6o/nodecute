@@ -1,0 +1,1 @@
+// Pure MoonBit capability model: no host I/O dependencies so it builds identically on native and js targets.
