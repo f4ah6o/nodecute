@@ -7,6 +7,8 @@ pub(all) struct ProfileSpec {
   shared : Bool
   lto : Bool
   strip : Bool
+  target : String
+  apply_js2c_excludes : Bool
 }
 
 ///|
@@ -15,11 +17,13 @@ pub(all) struct ResolvedPlan {
   profile_name : String
   upstream_tag : String
   upstream_commit : String
+  target : String
   included : Array[String]
   excluded : Array[String]
   shared : Bool
   lto : Bool
   strip : Bool
+  apply_js2c_excludes : Bool
 }
 
 ///|
@@ -69,10 +73,11 @@ pub fn resolve(
   }
   let closure = g.transitive_closure(roots)
 
-  // Check for conflicts between explicit exclusions and required transitive deps.
   let sorted_excludes : Array[String] = []
   for ex in profile.exclude_caps {
-    sorted_excludes.push(ex)
+    if !sorted_excludes.contains(ex) {
+      sorted_excludes.push(ex)
+    }
   }
   sorted_excludes.sort_by(fn(a, b) { a.lexical_compare(b) })
   for ex in sorted_excludes {
@@ -87,9 +92,6 @@ pub fn resolve(
     }
   }
 
-  // Remaining capabilities not in explicit excludes are included unless
-  // explicitly excluded (conservative default: do not silently drop unrequested
-  // unverified capabilities).
   let included_map : Map[String, Bool] = Map([])
   for id in closure {
     included_map.set(id, true)
@@ -111,11 +113,13 @@ pub fn resolve(
     profile_name: profile.name,
     upstream_tag: reg.upstream_tag,
     upstream_commit: reg.upstream_commit,
+    target: profile.target,
     included,
     excluded: sorted_excludes,
     shared: profile.shared,
     lto: profile.lto,
     strip: profile.strip,
+    apply_js2c_excludes: profile.apply_js2c_excludes,
   })
 }
 
