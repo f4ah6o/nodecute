@@ -1,17 +1,21 @@
 {
   "upstream_repo": "https://github.com/nodejs/node",
+  "upstream_release_url": "https://nodejs.org/en/blog/release/v26.15.0",
   "upstream_tag": "v26.15.0",
   "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
-  "release_channel": "LTS",
+  "release_codename": "Lithium",
+  "release_channel": "Active LTS",
+  "lts_start_date": "2026-10-28",
+  "release_date": "2026-12-09",
+  "eol_date": "2029-04-30",
   "pinned_date": "2026-12-16",
   "target_baseline": {
     "os": "linux",
-    "arch": "x64",
+    "arch": "amd64",
     "min_cxx": "g++ 13.2.0 or clang++ 19.1.0"
   },
   "moonbit_toolchain": {
     "moon": "0.1.20261207",
-    "moonc": "v1.0.0-rc2+ca74ebe6d",
-    "x_package": "moonbitlang/x@0.5.10"
+    "moonc": "v1.0.0-rc2+ca74ebe6d"
   }
 }

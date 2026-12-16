@@ -2,10 +2,15 @@ name: P0 PoC Benchmark & Physical Elimination
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'patches/**'
+      - '.github/workflows/p0-poc-benchmark.yml'
 
 jobs:
   build-and-measure:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -23,8 +28,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install compression tools
-        run: sudo apt-get update && sudo apt-get install -y brotli zstd
+      - name: Install build and compression tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build brotli zstd time
 
       - name: Clone pinned Node.js v26.15.0
         run: |
@@ -38,56 +45,341 @@ jobs:
           cd /tmp/node-src
           git apply "$GITHUB_WORKSPACE/patches/v26.15.0/0001-without-wasi.patch"
 
-      - name: Configure and build
+      - name: Configure and build (amd64 linux, ninja, linker map)
         run: |
           cd /tmp/node-src
-          python3 ./configure.py ${{ matrix.flags }}
-          make -j"$(nproc)"
+          BUILD_START=$(date +%s)
+          LDFLAGS="-Wl,-Map=/tmp/node.map" python3 ./configure.py --ninja ${{ matrix.flags }}
+          ninja -C out/Release node
+          BUILD_END=$(date +%s)
+          echo "BUILD_SECONDS=$((BUILD_END - BUILD_START))" >> "$GITHUB_ENV"
 
-      - name: Measure binary size, physical elimination, and conformance
+      - name: Verify physical elimination, compatibility, and measure sizes
+        env:
+          PROFILE: ${{ matrix.profile }}
+          APPLY_PATCH: ${{ matrix.apply_patch }}
+          FLAGS: ${{ matrix.flags }}
         run: |
-          BIN=/tmp/node-src/out/Release/node
-          cp "$BIN" /tmp/node-stripped
-          strip --strip-unneeded /tmp/node-stripped
+          python3 - << 'PYEOF'
+          import json, os, pathlib, re, shutil, statistics, subprocess, tempfile, time
 
-          RAW_BYTES=$(stat -c%s "$BIN")
-          STRIP_BYTES=$(stat -c%s /tmp/node-stripped)
-          GZIP_BYTES=$(gzip -9 -c /tmp/node-stripped | wc -c)
-          BROTLI_BYTES=$(brotli -q 11 -c /tmp/node-stripped | wc -c)
-          ZSTD_BYTES=$(zstd -19 -c /tmp/node-stripped | wc -c)
+          profile = os.environ["PROFILE"]
+          apply_patch = os.environ["APPLY_PATCH"] == "true"
+          flags = os.environ["FLAGS"]
+          build_seconds = int(os.environ.get("BUILD_SECONDS", "0"))
+          src = pathlib.Path("/tmp/node-src")
+          bin_path = src / "out/Release/node"
+          stripped_path = pathlib.Path("/tmp/node-stripped")
+          shutil.copy2(bin_path, stripped_path)
+          subprocess.run(["strip", "--strip-unneeded", str(stripped_path)], check=True)
 
-          UVWASI_SYMS=$(nm -C "$BIN" 2>/dev/null | grep -cE "uvwasi_|node::wasi::" || true)
+          def run_out(cmd, check=True):
+              p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              if check and p.returncode != 0:
+                  raise RuntimeError(f"cmd failed: {cmd}\n{p.stdout}")
+              return p.stdout.strip()
 
-          echo "=== ${{ matrix.profile }} ===" | tee /tmp/report.txt
-          echo "raw_bytes=$RAW_BYTES" | tee -a /tmp/report.txt
-          echo "stripped_bytes=$STRIP_BYTES" | tee -a /tmp/report.txt
-          echo "gzip_bytes=$GZIP_BYTES" | tee -a /tmp/report.txt
-          echo "brotli_bytes=$BROTLI_BYTES" | tee -a /tmp/report.txt
-          echo "zstd_bytes=$ZSTD_BYTES" | tee -a /tmp/report.txt
-          echo "uvwasi_or_node_wasi_symbols=$UVWASI_SYMS" | tee -a /tmp/report.txt
+          # 1. Toolchain & environment
+          env_info = {
+              "os": run_out(["uname", "-srm"]),
+              "distro": run_out(["lsb_release", "-ds"]),
+              "arch": run_out(["uname", "-m"]),
+              "cpus": os.cpu_count(),
+              "cxx": run_out(["g++", "--version"]).splitlines()[0],
+              "ld": run_out(["ld", "--version"]).splitlines()[0],
+              "python3": run_out(["python3", "--version"]),
+              "ninja": run_out(["ninja", "--version"]),
+              "gzip": run_out(["gzip", "--version"]).splitlines()[0],
+              "brotli": run_out(["brotli", "--version"]).splitlines()[0],
+              "zstd": run_out(["zstd", "--version"]).splitlines()[0],
+              "compression_levels": {"gzip": "-9", "brotli": "-q 11", "zstd": "-19"},
+          }
 
-          "$BIN" -e "
-            const assert = require('node:assert');
-            const path = require('node:path');
-            const fs = require('node:fs');
-            assert.strictEqual(path.join('a', 'b'), 'a/b');
-            assert.strictEqual(Buffer.from('cute').toString('hex'), '63757465');
-            assert.strictEqual(typeof fs.readFileSync, 'function');
-            console.log('CORE_CONFORMANCE=PASS');
-          " | tee -a /tmp/report.txt
+          # 2. Size measurements (bytes)
+          raw_bytes = bin_path.stat().st_size
+          stripped_bytes = stripped_path.stat().st_size
 
-          if [ "${{ matrix.profile }}" = "cute-minimal" ]; then
-            test "$UVWASI_SYMS" -eq 0
-            "$BIN" -e "
-              let failed = false;
-              try { require('node:wasi'); } catch (e) { failed = true; }
-              if (!failed) process.exit(1);
-              if ('uvwasi' in process.versions) process.exit(2);
-              console.log('WASI_EXCLUDED_CONFORMANCE=PASS');
-            " | tee -a /tmp/report.txt
-          fi
+          def compressed_size(cmd):
+              p = subprocess.run(cmd, stdout=subprocess.PIPE, check=True)
+              return len(p.stdout)
+
+          gzip_bytes = compressed_size(["gzip", "-9", "-c", str(stripped_path)])
+          brotli_bytes = compressed_size(["brotli", "-q", "11", "-c", str(stripped_path)])
+          zstd_bytes = compressed_size(["zstd", "-19", "-c", str(stripped_path)])
+
+          # Section sizes via size -A on stripped binary
+          sections = {}
+          for line in run_out(["size", "-A", str(stripped_path)]).splitlines():
+              parts = line.split()
+              if len(parts) >= 2 and parts[0].startswith(".") and parts[1].isdigit():
+                  sections[parts[0]] = int(parts[1])
+
+          # Dynamic library dependencies via ldd
+          ldd_out = run_out(["ldd", str(bin_path)])
+          dyn_libs = []
+          for line in ldd_out.splitlines():
+              m = re.search(r"=>\s+(\S+)\s+\(", line)
+              if m:
+                  lib_p = pathlib.Path(m.group(1))
+                  dyn_libs.append({
+                      "path": str(lib_p),
+                      "bytes": lib_p.stat().st_size if lib_p.exists() else None,
+                  })
+
+          # Cold startup latency (10 runs) and peak RSS
+          latencies_ms = []
+          for _ in range(10):
+              t0 = time.perf_counter()
+              subprocess.run([str(bin_path), "-e", ""], check=True)
+              latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+          rss_out = run_out(["/usr/bin/time", "-v", str(bin_path), "-e", ""], check=True)
+          m_rss = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", rss_out)
+          peak_rss_kb = int(m_rss.group(1)) if m_rss else None
+
+          # 3. Physical elimination checks (unstripped binary, linker map, object inventory, js2c output)
+          js2c_cc = src / "out/Release/obj/gen/node_javascript.cc"
+          js2c_has_wasi = False
+          if js2c_cc.exists():
+              js2c_txt = js2c_cc.read_text(errors="ignore")
+              js2c_has_wasi = bool(re.search(r'"wasi"|lib/wasi\.js|wasi_raw', js2c_txt))
+
+          obj_node_wasi = sorted(str(p.relative_to(src)) for p in (src / "out/Release").rglob("*node_wasi*"))
+          obj_uvwasi = sorted(str(p.relative_to(src)) for p in (src / "out/Release").rglob("*uvwasi*"))
+
+          map_path = pathlib.Path("/tmp/node.map")
+          linker_map_wasi_hits = 0
+          if map_path.exists():
+              map_txt = map_path.read_text(errors="ignore")
+              linker_map_wasi_hits = len(re.findall(r"node_wasi|uvwasi", map_txt))
+
+          nm_out = run_out(["nm", "-C", str(bin_path)], check=False)
+          nm_wasi_syms = len(re.findall(r"uvwasi_|node::wasi::", nm_out))
+
+          readelf_out = run_out(["readelf", "-Ws", str(bin_path)], check=False)
+          readelf_wasi_syms = len(re.findall(r"uvwasi_|_ZN4node4wasi", readelf_out))
+
+          strings_out = run_out(["strings", str(stripped_path)], check=False)
+          strings_wasi_js_hits = len(re.findall(r"lib/wasi\.js|wasi_snapshot_preview1", strings_out))
+
+          # Runtime WASI & builtin inventory check
+          wasi_rt_script = r"""
+          const mod = require('node:module');
+          const hasVersion = 'uvwasi' in process.versions;
+          const inBuiltins = mod.builtinModules.includes('wasi') || mod.builtinModules.includes('node:wasi');
+          let cjsErr = null;
+          try { require('node:wasi'); } catch (e) { cjsErr = e.code || e.message; }
+          import('node:wasi').then(
+            () => { console.log(JSON.stringify({ hasVersion, inBuiltins, cjsErr, esmErr: null })); },
+            (e) => { console.log(JSON.stringify({ hasVersion, inBuiltins, cjsErr, esmErr: e.code || e.message })); }
+          );
+          """
+          wasi_rt = json.loads(run_out([str(bin_path), "-e", wasi_rt_script]))
+
+          physical_elimination = {
+              "js2c_node_javascript_cc_has_wasi": js2c_has_wasi,
+              "compiled_node_wasi_objects": obj_node_wasi,
+              "compiled_uvwasi_objects": obj_uvwasi,
+              "linker_map_wasi_references": linker_map_wasi_hits,
+              "unstripped_nm_wasi_symbols": nm_wasi_syms,
+              "unstripped_readelf_wasi_symbols": readelf_wasi_syms,
+              "stripped_strings_wasi_js_hits": strings_wasi_js_hits,
+              "runtime_process_versions_has_uvwasi": wasi_rt["hasVersion"],
+              "runtime_builtin_modules_has_wasi": wasi_rt["inBuiltins"],
+              "runtime_cjs_require_error": wasi_rt["cjsErr"],
+              "runtime_esm_import_error": wasi_rt["esmErr"],
+          }
+
+          if profile == "cute-minimal":
+              assert not js2c_has_wasi, "lib/wasi.js still found in node_javascript.cc!"
+              assert len(obj_node_wasi) == 0, f"node_wasi objects compiled: {obj_node_wasi}"
+              assert len(obj_uvwasi) == 0, f"uvwasi objects compiled: {obj_uvwasi}"
+              assert linker_map_wasi_hits == 0, f"linker map still references wasi/uvwasi: {linker_map_wasi_hits}"
+              assert nm_wasi_syms == 0, f"unstripped nm still has wasi symbols: {nm_wasi_syms}"
+              assert readelf_wasi_syms == 0, f"readelf still has wasi symbols: {readelf_wasi_syms}"
+              assert strings_wasi_js_hits == 0, f"strings still has wasi JS payload: {strings_wasi_js_hits}"
+              assert not wasi_rt["hasVersion"], "process.versions.uvwasi still present!"
+              assert not wasi_rt["inBuiltins"], "wasi still in builtinModules!"
+              assert wasi_rt["cjsErr"] is not None, "require('node:wasi') unexpectedly succeeded!"
+              assert wasi_rt["esmErr"] is not None, "import('node:wasi') unexpectedly succeeded!"
+
+          # 4. Behavioral compatibility suite (12 required domains)
+          compat_script = r"""
+          const assert = require('node:assert');
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const net = require('node:net');
+          const http = require('node:http');
+          const { Readable, Writable, Transform, pipeline } = require('node:stream');
+          const { Worker } = require('node:worker_threads');
+          const { execFileSync } = require('node:child_process');
+          const { createRequire } = require('node:module');
+          const { setTimeout: delay } = require('node:timers/promises');
+
+          const results = {};
+          async function run(name, fn) {
+            try {
+              await fn();
+              results[name] = "PASS";
+            } catch (err) {
+              results[name] = "FAIL: " + (err && err.stack ? err.stack : String(err));
+            }
+          }
+
+          (async () => {
+            await run("bootstrap", async () => {
+              assert.strictEqual(process.version, "v26.15.0");
+              assert.strictEqual(typeof process.versions.v8, "string");
+              assert.strictEqual(typeof process.versions.uv, "string");
+            });
+
+            await run("commonjs", async () => {
+              const req = createRequire(__filename || path.join(process.cwd(), "index.js"));
+              const p = req("node:path");
+              assert.strictEqual(p.join("a", "b"), "a/b");
+            });
+
+            await run("esm", async () => {
+              const m = await import("node:url");
+              assert.strictEqual(new m.URL("https://example.com/a").pathname, "/a");
+            });
+
+            await run("buffer", async () => {
+              const b = Buffer.concat([Buffer.from("node"), Buffer.from("cute")]);
+              assert.strictEqual(b.toString("utf8"), "nodecute");
+              assert.strictEqual(b.toString("hex"), "6e6f646563757465");
+            });
+
+            await run("filesystem", async () => {
+              const tmp = path.join(os.tmpdir(), "nodecute-fs-" + process.pid + ".txt");
+              fs.writeFileSync(tmp, "hello-cute", "utf8");
+              assert.strictEqual(fs.readFileSync(tmp, "utf8"), "hello-cute");
+              assert.strictEqual(await fs.promises.readFile(tmp, "utf8"), "hello-cute");
+              fs.rmSync(tmp);
+            });
+
+            await run("event_loop", async () => {
+              const order = [];
+              await new Promise((resolve) => {
+                setImmediate(() => { order.push("immediate"); resolve(); });
+                process.nextTick(() => order.push("nextTick"));
+                queueMicrotask(() => order.push("microtask"));
+              });
+              assert.strictEqual(order[0], "nextTick");
+              assert.strictEqual(order[1], "microtask");
+              assert.strictEqual(order[2], "immediate");
+            });
+
+            await run("timers", async () => {
+              const t0 = Date.now();
+              await delay(20);
+              assert.ok(Date.now() - t0 >= 10);
+            });
+
+            await run("streams", async () => {
+              const chunks = [];
+              const upper = new Transform({
+                transform(chunk, _enc, cb) { cb(null, chunk.toString().toUpperCase()); }
+              });
+              const sink = new Writable({
+                write(chunk, _enc, cb) { chunks.push(chunk.toString()); cb(); }
+              });
+              await new Promise((resolve, reject) => {
+                pipeline(Readable.from(["node", "cute"]), upper, sink, (err) => err ? reject(err) : resolve());
+              });
+              assert.strictEqual(chunks.join(""), "NODECUTE");
+            });
+
+            await run("networking", async () => {
+              const echo = await new Promise((resolve, reject) => {
+                const srv = net.createServer((sock) => sock.pipe(sock));
+                srv.listen(0, "127.0.0.1", () => {
+                  const { port } = srv.address();
+                  const cli = net.createConnection({ host: "127.0.0.1", port }, () => cli.write("ping"));
+                  cli.on("data", (d) => { cli.end(); srv.close(() => resolve(d.toString())); });
+                  cli.on("error", reject);
+                });
+              });
+              assert.strictEqual(echo, "ping");
+              const httpBody = await new Promise((resolve, reject) => {
+                const srv = http.createServer((_req, res) => res.end("ok-http"));
+                srv.listen(0, "127.0.0.1", () => {
+                  const { port } = srv.address();
+                  http.get(`http://127.0.0.1:${port}/`, (res) => {
+                    let data = "";
+                    res.on("data", (c) => data += c);
+                    res.on("end", () => srv.close(() => resolve(data)));
+                  }).on("error", reject);
+                });
+              });
+              assert.strictEqual(httpBody, "ok-http");
+            });
+
+            await run("worker_threads", async () => {
+              const val = await new Promise((resolve, reject) => {
+                const w = new Worker("const { parentPort } = require('node:worker_threads'); parentPort.postMessage(42);", { eval: true });
+                w.on("message", resolve);
+                w.on("error", reject);
+              });
+              assert.strictEqual(val, 42);
+            });
+
+            await run("child_process", async () => {
+              const out = execFileSync(process.execPath, ["-e", "process.stdout.write('child-ok')"], { encoding: "utf8" });
+              assert.strictEqual(out, "child-ok");
+            });
+
+            await run("process_lifecycle", async () => {
+              assert.strictEqual(typeof process.hrtime.bigint(), "bigint");
+              assert.ok(process.cwd().length > 0);
+              const out = execFileSync(
+                process.execPath,
+                ["-e", "process.on('beforeExit', () => process.stdout.write('be:')); process.on('exit', (c) => process.stdout.write('ex:' + c));"],
+                { encoding: "utf8" }
+              );
+              assert.strictEqual(out, "be:ex:0");
+            });
+
+            console.log(JSON.stringify({ results, version_keys: Object.keys(process.versions).sort() }));
+          })();
+          """
+          compat_out = json.loads(run_out([str(bin_path), "-e", compat_script]))
+          for k, v in compat_out["results"].items():
+              assert v == "PASS", f"Compatibility test {k} failed: {v}"
+
+          report = {
+              "profile": profile,
+              "upstream_tag": "v26.15.0",
+              "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+              "apply_patch": apply_patch,
+              "configure_flags": flags.split() if flags else [],
+              "build_seconds": build_seconds,
+              "environment": env_info,
+              "sizes_bytes": {
+                  "unstripped": raw_bytes,
+                  "stripped": stripped_bytes,
+                  "gzip_9": gzip_bytes,
+                  "brotli_11": brotli_bytes,
+                  "zstd_19": zstd_bytes,
+                  "libnode_shared": "unverified (not built in P0 single-binary matrix)",
+              },
+              "section_sizes_bytes": sections,
+              "dynamic_libraries": dyn_libs,
+              "runtime_metrics": {
+                  "cold_startup_median_ms": round(statistics.median(latencies_ms), 2),
+                  "peak_rss_kb": peak_rss_kb,
+              },
+              "physical_elimination": physical_elimination,
+              "compatibility": compat_out["results"],
+              "process_versions_keys": compat_out["version_keys"],
+          }
+
+          out_file = pathlib.Path(f"/tmp/result-{profile}.json")
+          out_file.write_text(json.dumps(report, indent=2) + "\n")
+          print(out_file.read_text())
+          PYEOF
 
       - uses: actions/upload-artifact@v4
         with:
-          name: benchmark-${{ matrix.profile }}
-          path: /tmp/report.txt
+          name: p0-result-${{ matrix.profile }}
+          path: /tmp/result-${{ matrix.profile }}.json

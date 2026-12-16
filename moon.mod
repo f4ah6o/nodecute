@@ -13,7 +13,3 @@ keywords = [ "nodejs", "runtime", "specialization", "cli", "builder" ]
 preferred_target = "native"
 
 description = "A customizable, lightweight Node.js runtime builder. Cut Node.js. Keep it cute."
-
-import {
-  "moonbitlang/x@0.5.10",
-}
