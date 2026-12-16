@@ -1,0 +1,698 @@
+{
+  "schema_version": "1.0",
+  "upstream": {
+    "repo": "https://github.com/nodejs/node",
+    "tag": "v26.15.0",
+    "codename": "Lithium",
+    "channel": "Active LTS",
+    "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+    "release_url": "https://nodejs.org/en/blog/release/v26.15.0"
+  },
+  "ci_reference": {
+    "workflow": ".github/workflows/p0-poc-benchmark.yml",
+    "run_id": 49806964265,
+    "run_url": "https://github.com/f4ah6o/nodecute/actions/runs/49806964265",
+    "head_commit": "f2c181fd22bac431e336e380a4f550524dcc224f",
+    "measured_at_utc": "2026-12-16T15:08:10Z",
+    "target_platform": "linux-amd64"
+  },
+  "unverified_artifacts": {
+    "libnode_shared": "Not built in P0 single-binary matrix; scheduled for P1 (--shared)."
+  },
+  "profiles": {
+    "upstream-full": {
+      "profile": "upstream-full",
+      "upstream_tag": "v26.15.0",
+      "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+      "apply_patch": false,
+      "configure_flags": [],
+      "build_seconds": 4716,
+      "ci_job_url": "https://github.com/f4ah6o/nodecute/actions/runs/49806964265/job/153453513563",
+      "environment": {
+        "os": "Linux 7.0.0-1018-aws x86_64",
+        "distro": "Ubuntu 26.04.1 LTS",
+        "arch": "x86_64",
+        "cpus": 4,
+        "cxx": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+        "ld": "GNU ld (GNU Binutils for Ubuntu) 2.46",
+        "python3": "Python 3.14.4",
+        "ninja": "1.13.2",
+        "gzip": "gzip 1.14",
+        "brotli": "brotli 1.2.0",
+        "zstd": "*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***",
+        "compression_levels": {
+          "gzip": "-9",
+          "brotli": "-q 11",
+          "zstd": "-19"
+        }
+      },
+      "sizes_bytes": {
+        "unstripped": 158645800,
+        "stripped": 133671256,
+        "gzip_9": 50124537,
+        "brotli_11": 33524214,
+        "zstd_19": 36369878,
+        "dynamic_libs_total": 6074232,
+        "stripped_plus_dynamic_libs": 139745488,
+        "libnode_shared": "unverified (not built in P0 single-binary matrix)"
+      },
+      "section_sizes_bytes": {
+        ".note.gnu.build-id": 36,
+        ".interp": 28,
+        ".gnu.hash": 339560,
+        ".dynsym": 1067088,
+        ".dynstr": 2503224,
+        ".gnu.version": 88924,
+        ".gnu.version_r": 960,
+        ".rela.dyn": 2857656,
+        ".rela.plt": 10584,
+        ".init": 32,
+        ".plt": 7072,
+        ".plt.got": 1120,
+        ".text": 63074960,
+        ".fini": 13,
+        ".rodata": 56550864,
+        ".eh_frame_hdr": 971500,
+        ".eh_frame": 4466072,
+        ".gcc_except_table": 21716,
+        ".note.gnu.property": 32,
+        ".note.ABI-tag": 32,
+        ".tdata": 80,
+        ".tbss": 608,
+        ".init_array": 2832,
+        ".fini_array": 16,
+        ".data.rel.ro": 1501016,
+        ".dynamic": 560,
+        ".got": 12848,
+        ".data": 180104,
+        ".bss": 356584,
+        ".comment": 83
+      },
+      "dynamic_libraries": [
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+          "bytes": 2764384
+        },
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+          "bytes": 919848
+        },
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+          "bytes": 183008
+        },
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+          "bytes": 2206992
+        }
+      ],
+      "runtime_metrics": {
+        "cold_startup_median_ms": 20.25,
+        "peak_rss_kb": 51616
+      },
+      "physical_elimination": {
+        "js2c_node_javascript_cc_path": "out/Release/gen/node_javascript.cc",
+        "js2c_node_javascript_cc_has_wasi": true,
+        "compiled_node_wasi_objects": [
+          "out/Release/obj/src/node_base.node_wasi.o"
+        ],
+        "compiled_uvwasi_objects": [
+          "out/Release/obj/deps/uvwasi",
+          "out/Release/obj/deps/uvwasi/libuvwasi.a",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.clocks.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.fd_table.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.path_resolver.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.poll_oneoff.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.sync_helpers.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.uv_mapping.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.uvwasi.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.wasi_rights.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.wasi_serdes.o",
+          "out/Release/obj/deps/uvwasi/uvwasi.ninja"
+        ],
+        "linker_map_wasi_references": 1339,
+        "unstripped_nm_wasi_symbols": 1488,
+        "unstripped_readelf_wasi_symbols": 661,
+        "stripped_strings_wasi_js_hits": 3,
+        "runtime_process_versions_has_uvwasi": true,
+        "runtime_builtin_modules_has_wasi": true,
+        "runtime_cjs_require_error": null,
+        "runtime_esm_import_error": null
+      },
+      "compatibility": {
+        "bootstrap": "PASS",
+        "commonjs": "PASS",
+        "esm": "PASS",
+        "buffer": "PASS",
+        "filesystem": "PASS",
+        "event_loop": "PASS",
+        "timers": "PASS",
+        "streams": "PASS",
+        "networking": "PASS",
+        "worker_threads": "PASS",
+        "child_process": "PASS",
+        "process_lifecycle": "PASS"
+      },
+      "process_versions_keys": [
+        "acorn",
+        "ada",
+        "amaro",
+        "ares",
+        "brotli",
+        "cldr",
+        "icu",
+        "libffi",
+        "lief",
+        "llhttp",
+        "merve",
+        "modules",
+        "napi",
+        "nbytes",
+        "ncrypto",
+        "nghttp2",
+        "nghttp3",
+        "ngtcp2",
+        "node",
+        "openssl",
+        "simdjson",
+        "simdutf",
+        "sqlite",
+        "tz",
+        "undici",
+        "unicode",
+        "uv",
+        "uvwasi",
+        "v8",
+        "zlib",
+        "zstd"
+      ]
+    },
+    "upstream-minimal": {
+      "profile": "upstream-minimal",
+      "upstream_tag": "v26.15.0",
+      "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+      "apply_patch": false,
+      "configure_flags": [
+        "--without-ssl",
+        "--without-inspector",
+        "--without-intl",
+        "--without-npm",
+        "--without-sqlite",
+        "--without-ffi",
+        "--without-amaro",
+        "--without-lief",
+        "--without-node-snapshot",
+        "--without-node-code-cache",
+        "--disable-single-executable-application"
+      ],
+      "build_seconds": 4373,
+      "ci_job_url": "https://github.com/f4ah6o/nodecute/actions/runs/49806964265/job/153453514354",
+      "environment": {
+        "os": "Linux 7.0.0-1020-azure x86_64",
+        "distro": "Ubuntu 26.04.1 LTS",
+        "arch": "x86_64",
+        "cpus": 4,
+        "cxx": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+        "ld": "GNU ld (GNU Binutils for Ubuntu) 2.46",
+        "python3": "Python 3.14.4",
+        "ninja": "1.13.2",
+        "gzip": "gzip 1.14",
+        "brotli": "brotli 1.2.0",
+        "zstd": "*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***",
+        "compression_levels": {
+          "gzip": "-9",
+          "brotli": "-q 11",
+          "zstd": "-19"
+        }
+      },
+      "sizes_bytes": {
+        "unstripped": 82685168,
+        "stripped": 61392008,
+        "gzip_9": 22024039,
+        "brotli_11": 15253083,
+        "zstd_19": 16290231,
+        "dynamic_libs_total": 6074232,
+        "stripped_plus_dynamic_libs": 67466240,
+        "libnode_shared": "unverified (not built in P0 single-binary matrix)"
+      },
+      "section_sizes_bytes": {
+        ".note.gnu.build-id": 36,
+        ".interp": 28,
+        ".gnu.hash": 153032,
+        ".dynsym": 436416,
+        ".dynstr": 1350373,
+        ".gnu.version": 36368,
+        ".gnu.version_r": 944,
+        ".rela.dyn": 1457472,
+        ".rela.plt": 8448,
+        ".init": 27,
+        ".plt": 5648,
+        ".plt.got": 1072,
+        ".text": 42001328,
+        ".fini": 13,
+        ".rodata": 11332792,
+        ".eh_frame_hdr": 646188,
+        ".eh_frame": 3003584,
+        ".gcc_except_table": 21716,
+        ".note.gnu.property": 32,
+        ".note.ABI-tag": 32,
+        ".tdata": 80,
+        ".tbss": 552,
+        ".init_array": 920,
+        ".fini_array": 16,
+        ".data.rel.ro": 629528,
+        ".dynamic": 560,
+        ".got": 11720,
+        ".data": 281272,
+        ".bss": 307648,
+        ".comment": 83
+      },
+      "dynamic_libraries": [
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+          "bytes": 2764384
+        },
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+          "bytes": 919848
+        },
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+          "bytes": 183008
+        },
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+          "bytes": 2206992
+        }
+      ],
+      "runtime_metrics": {
+        "cold_startup_median_ms": 55.81,
+        "peak_rss_kb": 44528
+      },
+      "physical_elimination": {
+        "js2c_node_javascript_cc_path": "out/Release/gen/node_javascript.cc",
+        "js2c_node_javascript_cc_has_wasi": true,
+        "compiled_node_wasi_objects": [
+          "out/Release/obj/src/node_base.node_wasi.o"
+        ],
+        "compiled_uvwasi_objects": [
+          "out/Release/obj/deps/uvwasi",
+          "out/Release/obj/deps/uvwasi/libuvwasi.a",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.clocks.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.fd_table.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.path_resolver.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.poll_oneoff.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.sync_helpers.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.uv_mapping.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.uvwasi.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.wasi_rights.o",
+          "out/Release/obj/deps/uvwasi/src/uvwasi.wasi_serdes.o",
+          "out/Release/obj/deps/uvwasi/uvwasi.ninja"
+        ],
+        "linker_map_wasi_references": 1339,
+        "unstripped_nm_wasi_symbols": 1488,
+        "unstripped_readelf_wasi_symbols": 661,
+        "stripped_strings_wasi_js_hits": 2,
+        "runtime_process_versions_has_uvwasi": true,
+        "runtime_builtin_modules_has_wasi": true,
+        "runtime_cjs_require_error": null,
+        "runtime_esm_import_error": null
+      },
+      "compatibility": {
+        "bootstrap": "PASS",
+        "commonjs": "PASS",
+        "esm": "PASS",
+        "buffer": "PASS",
+        "filesystem": "PASS",
+        "event_loop": "PASS",
+        "timers": "PASS",
+        "streams": "PASS",
+        "networking": "PASS",
+        "worker_threads": "PASS",
+        "child_process": "PASS",
+        "process_lifecycle": "PASS"
+      },
+      "process_versions_keys": [
+        "acorn",
+        "ada",
+        "ares",
+        "brotli",
+        "llhttp",
+        "merve",
+        "modules",
+        "napi",
+        "nbytes",
+        "nghttp2",
+        "nghttp3",
+        "ngtcp2",
+        "node",
+        "simdjson",
+        "simdutf",
+        "undici",
+        "uv",
+        "uvwasi",
+        "v8",
+        "zlib",
+        "zstd"
+      ]
+    },
+    "cute-minimal": {
+      "profile": "cute-minimal",
+      "upstream_tag": "v26.15.0",
+      "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+      "apply_patch": true,
+      "configure_flags": [
+        "--without-wasi",
+        "--without-ssl",
+        "--without-inspector",
+        "--without-intl",
+        "--without-npm",
+        "--without-sqlite",
+        "--without-ffi",
+        "--without-amaro",
+        "--without-lief",
+        "--without-node-snapshot",
+        "--without-node-code-cache",
+        "--disable-single-executable-application"
+      ],
+      "build_seconds": 6046,
+      "ci_job_url": "https://github.com/f4ah6o/nodecute/actions/runs/49806964265/job/153453514071",
+      "environment": {
+        "os": "Linux 7.0.0-1024-azure x86_64",
+        "distro": "Ubuntu 26.04.1 LTS",
+        "arch": "x86_64",
+        "cpus": 4,
+        "cxx": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+        "ld": "GNU ld (GNU Binutils for Ubuntu) 2.46",
+        "python3": "Python 3.14.4",
+        "ninja": "1.13.2",
+        "gzip": "gzip 1.14",
+        "brotli": "brotli 1.2.0",
+        "zstd": "*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***",
+        "compression_levels": {
+          "gzip": "-9",
+          "brotli": "-q 11",
+          "zstd": "-19"
+        }
+      },
+      "sizes_bytes": {
+        "unstripped": 82246416,
+        "stripped": 61047944,
+        "gzip_9": 21932551,
+        "brotli_11": 15192498,
+        "zstd_19": 16226019,
+        "dynamic_libs_total": 6074232,
+        "stripped_plus_dynamic_libs": 67122176,
+        "libnode_shared": "unverified (not built in P0 single-binary matrix)"
+      },
+      "section_sizes_bytes": {
+        ".note.gnu.build-id": 36,
+        ".interp": 28,
+        ".gnu.hash": 151364,
+        ".dynsym": 426384,
+        ".dynstr": 1285788,
+        ".gnu.version": 35532,
+        ".gnu.version_r": 944,
+        ".rela.dyn": 1445088,
+        ".rela.plt": 8424,
+        ".init": 27,
+        ".plt": 5632,
+        ".plt.got": 1072,
+        ".text": 41830448,
+        ".fini": 13,
+        ".rodata": 11281656,
+        ".eh_frame_hdr": 642140,
+        ".eh_frame": 2984328,
+        ".gcc_except_table": 21716,
+        ".note.gnu.property": 32,
+        ".note.ABI-tag": 32,
+        ".tdata": 80,
+        ".tbss": 552,
+        ".init_array": 912,
+        ".fini_array": 16,
+        ".data.rel.ro": 624088,
+        ".dynamic": 560,
+        ".got": 11712,
+        ".data": 281272,
+        ".bss": 307648,
+        ".comment": 83
+      },
+      "dynamic_libraries": [
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+          "bytes": 2764384
+        },
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+          "bytes": 919848
+        },
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+          "bytes": 183008
+        },
+        {
+          "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+          "bytes": 2206992
+        }
+      ],
+      "runtime_metrics": {
+        "cold_startup_median_ms": 69.9,
+        "peak_rss_kb": 44232
+      },
+      "physical_elimination": {
+        "js2c_node_javascript_cc_path": "out/Release/gen/node_javascript.cc",
+        "js2c_node_javascript_cc_has_wasi": false,
+        "compiled_node_wasi_objects": [],
+        "compiled_uvwasi_objects": [],
+        "linker_map_wasi_references": 0,
+        "unstripped_nm_wasi_symbols": 0,
+        "unstripped_readelf_wasi_symbols": 0,
+        "stripped_strings_wasi_js_hits": 0,
+        "runtime_process_versions_has_uvwasi": false,
+        "runtime_builtin_modules_has_wasi": false,
+        "runtime_cjs_require_error": "ERR_UNKNOWN_BUILTIN_MODULE",
+        "runtime_esm_import_error": "ERR_UNKNOWN_BUILTIN_MODULE"
+      },
+      "compatibility": {
+        "bootstrap": "PASS",
+        "commonjs": "PASS",
+        "esm": "PASS",
+        "buffer": "PASS",
+        "filesystem": "PASS",
+        "event_loop": "PASS",
+        "timers": "PASS",
+        "streams": "PASS",
+        "networking": "PASS",
+        "worker_threads": "PASS",
+        "child_process": "PASS",
+        "process_lifecycle": "PASS"
+      },
+      "process_versions_keys": [
+        "acorn",
+        "ada",
+        "ares",
+        "brotli",
+        "llhttp",
+        "merve",
+        "modules",
+        "napi",
+        "nbytes",
+        "nghttp2",
+        "nghttp3",
+        "ngtcp2",
+        "node",
+        "simdjson",
+        "simdutf",
+        "undici",
+        "uv",
+        "v8",
+        "zlib",
+        "zstd"
+      ]
+    }
+  },
+  "comparisons": {
+    "upstream_full_to_upstream_minimal": {
+      "unstripped": {
+        "baseline_bytes": 158645800,
+        "target_bytes": 82685168,
+        "saved_bytes": 75960632,
+        "saved_percent": 47.8806
+      },
+      "stripped": {
+        "baseline_bytes": 133671256,
+        "target_bytes": 61392008,
+        "saved_bytes": 72279248,
+        "saved_percent": 54.0724
+      },
+      "gzip_9": {
+        "baseline_bytes": 50124537,
+        "target_bytes": 22024039,
+        "saved_bytes": 28100498,
+        "saved_percent": 56.0614
+      },
+      "brotli_11": {
+        "baseline_bytes": 33524214,
+        "target_bytes": 15253083,
+        "saved_bytes": 18271131,
+        "saved_percent": 54.5013
+      },
+      "zstd_19": {
+        "baseline_bytes": 36369878,
+        "target_bytes": 16290231,
+        "saved_bytes": 20079647,
+        "saved_percent": 55.2096
+      },
+      "stripped_plus_dynamic_libs": {
+        "baseline_bytes": 139745488,
+        "target_bytes": 67466240,
+        "saved_bytes": 72279248,
+        "saved_percent": 51.7221
+      }
+    },
+    "upstream_full_to_cute_minimal": {
+      "unstripped": {
+        "baseline_bytes": 158645800,
+        "target_bytes": 82246416,
+        "saved_bytes": 76399384,
+        "saved_percent": 48.1572
+      },
+      "stripped": {
+        "baseline_bytes": 133671256,
+        "target_bytes": 61047944,
+        "saved_bytes": 72623312,
+        "saved_percent": 54.3298
+      },
+      "gzip_9": {
+        "baseline_bytes": 50124537,
+        "target_bytes": 21932551,
+        "saved_bytes": 28191986,
+        "saved_percent": 56.2439
+      },
+      "brotli_11": {
+        "baseline_bytes": 33524214,
+        "target_bytes": 15192498,
+        "saved_bytes": 18331716,
+        "saved_percent": 54.682
+      },
+      "zstd_19": {
+        "baseline_bytes": 36369878,
+        "target_bytes": 16226019,
+        "saved_bytes": 20143859,
+        "saved_percent": 55.3861
+      },
+      "stripped_plus_dynamic_libs": {
+        "baseline_bytes": 139745488,
+        "target_bytes": 67122176,
+        "saved_bytes": 72623312,
+        "saved_percent": 51.9683
+      }
+    },
+    "upstream_minimal_to_cute_minimal_isolated_wasi": {
+      "unstripped": {
+        "baseline_bytes": 82685168,
+        "target_bytes": 82246416,
+        "saved_bytes": 438752,
+        "saved_percent": 0.5306
+      },
+      "stripped": {
+        "baseline_bytes": 61392008,
+        "target_bytes": 61047944,
+        "saved_bytes": 344064,
+        "saved_percent": 0.5604
+      },
+      "gzip_9": {
+        "baseline_bytes": 22024039,
+        "target_bytes": 21932551,
+        "saved_bytes": 91488,
+        "saved_percent": 0.4154
+      },
+      "brotli_11": {
+        "baseline_bytes": 15253083,
+        "target_bytes": 15192498,
+        "saved_bytes": 60585,
+        "saved_percent": 0.3972
+      },
+      "zstd_19": {
+        "baseline_bytes": 16290231,
+        "target_bytes": 16226019,
+        "saved_bytes": 64212,
+        "saved_percent": 0.3942
+      },
+      "stripped_plus_dynamic_libs": {
+        "baseline_bytes": 67466240,
+        "target_bytes": 67122176,
+        "saved_bytes": 344064,
+        "saved_percent": 0.51
+      }
+    },
+    "section_deltas_upstream_minimal_to_cute_minimal": {
+      ".text": {
+        "baseline_bytes": 42001328,
+        "target_bytes": 41830448,
+        "saved_bytes": 170880,
+        "saved_percent": 0.4068
+      },
+      ".rodata": {
+        "baseline_bytes": 11332792,
+        "target_bytes": 11281656,
+        "saved_bytes": 51136,
+        "saved_percent": 0.4512
+      },
+      ".eh_frame": {
+        "baseline_bytes": 3003584,
+        "target_bytes": 2984328,
+        "saved_bytes": 19256,
+        "saved_percent": 0.6411
+      },
+      ".eh_frame_hdr": {
+        "baseline_bytes": 646188,
+        "target_bytes": 642140,
+        "saved_bytes": 4048,
+        "saved_percent": 0.6264
+      },
+      ".dynstr": {
+        "baseline_bytes": 1350373,
+        "target_bytes": 1285788,
+        "saved_bytes": 64585,
+        "saved_percent": 4.7828
+      },
+      ".dynsym": {
+        "baseline_bytes": 436416,
+        "target_bytes": 426384,
+        "saved_bytes": 10032,
+        "saved_percent": 2.2987
+      },
+      ".rela.dyn": {
+        "baseline_bytes": 1457472,
+        "target_bytes": 1445088,
+        "saved_bytes": 12384,
+        "saved_percent": 0.8497
+      },
+      ".data.rel.ro": {
+        "baseline_bytes": 629528,
+        "target_bytes": 624088,
+        "saved_bytes": 5440,
+        "saved_percent": 0.8641
+      },
+      ".data": {
+        "baseline_bytes": 281272,
+        "target_bytes": 281272,
+        "saved_bytes": 0,
+        "saved_percent": 0.0
+      },
+      ".bss": {
+        "baseline_bytes": 307648,
+        "target_bytes": 307648,
+        "saved_bytes": 0,
+        "saved_percent": 0.0
+      }
+    },
+    "process_versions_diff_upstream_minimal_vs_cute_minimal": {
+      "removed": [
+        "uvwasi"
+      ],
+      "added": []
+    }
+  }
+}

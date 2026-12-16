@@ -1,0 +1,61 @@
+{
+  "upstream_tag": "v26.15.0",
+  "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+  "bootstrap_roots": [
+    "internal/bootstrap/node",
+    "internal/bootstrap/realm",
+    "internal/bootstrap/shadow_realm",
+    "internal/bootstrap/switches/does_not_own_process_state",
+    "internal/bootstrap/switches/does_own_process_state",
+    "internal/bootstrap/switches/is_main_thread",
+    "internal/bootstrap/switches/is_not_main_thread",
+    "internal/bootstrap/web/exposed-wildcard",
+    "internal/bootstrap/web/exposed-window-or-worker"
+  ],
+  "closures": {
+    "all_static_edges": {
+      "js_module_count": 284,
+      "js_source_bytes": 4078586,
+      "cpp_binding_count": 65
+    },
+    "excluding_lazy_and_snapshot": {
+      "js_module_count": 95,
+      "js_source_bytes": 1815248,
+      "cpp_binding_count": 34
+    },
+    "unconditional_plus_conditional": {
+      "js_module_count": 95,
+      "js_source_bytes": 1815248,
+      "cpp_binding_count": 34
+    },
+    "top_level_unconditional_only": {
+      "js_module_count": 94,
+      "js_source_bytes": 1813603,
+      "cpp_binding_count": 33,
+      "cpp_bindings": [
+        "async_context_frame", "async_wrap", "buffer", "builtins", "config",
+        "constants", "contextify", "credentials", "diagnostics_channel",
+        "errors", "fs", "fs_dir", "fs_event_wrap", "messaging", "module_wrap",
+        "modules", "options", "os", "performance", "permission",
+        "process_methods", "string_decoder", "symbols", "task_queue", "timers",
+        "trace_events", "types", "url", "url_pattern", "util", "uv",
+        "wasm_web_api", "worker"
+      ]
+    }
+  },
+  "edge_context_counts_in_static_closure": {
+    "unconditional": 1738,
+    "lazy_function": 472,
+    "conditional": 9,
+    "platform_specific": 6,
+    "snapshot_only": 13
+  },
+  "lazy_or_conditional_only_bindings": [
+    "blob", "block_list", "cares_wrap", "cjs_lexer", "crypto",
+    "encoding_binding", "heap_utils", "http2", "http_parser", "icu",
+    "inspector", "internal_only_v8", "ipc_serdes", "js_stream", "mksnapshot",
+    "pipe_wrap", "process_wrap", "profiler", "report", "sea", "serdes",
+    "signal_wrap", "spawn_sync", "stream_wrap", "tcp_wrap", "tls_wrap",
+    "tty_wrap", "udp_wrap", "v8", "watchdog", "webstorage", "zlib"
+  ]
+}
