@@ -21,7 +21,7 @@ index f7885cbc..0cdbc94e 100755
  parser.add_argument('--experimental-quic',
      action='store_true',
      dest='experimental_quic',
-@@ -2572,6 +2584,24 @@ def configure_wasi(o):
+@@ -2572,6 +2584,26 @@ def configure_wasi(o):
  
    configure_library('uvwasi', o)
  
@@ -30,6 +30,7 @@ index f7885cbc..0cdbc94e 100755
 +  if options.without_brotli:
 +    if options.shared_brotli:
 +      error('--without-brotli is incompatible with --shared-brotli')
++    o['variables']['node_shared_brotli'] = 'false'
 +    return
 +
 +  configure_library('brotli', o, pkgname=['libbrotlidec', 'libbrotlienc'])
@@ -39,6 +40,7 @@ index f7885cbc..0cdbc94e 100755
 +  if options.without_zstd:
 +    if options.shared_zstd:
 +      error('--without-zstd is incompatible with --shared-zstd')
++    o['variables']['node_shared_zstd'] = 'false'
 +    return
 +
 +  configure_library('zstd', o, pkgname='libzstd')
@@ -46,7 +48,7 @@ index f7885cbc..0cdbc94e 100755
  def bundled_ffi_supported(os_name, target_arch):
    if target_arch == 'x86':
      target_arch = 'ia32'
-@@ -3148,7 +3178,7 @@ configure_library('abseil', output, pkgname=[
+@@ -3148,7 +3180,7 @@ configure_library('abseil', output, pkgname=[
  configure_library('ada', output)
  configure_library('simdjson', output)
  configure_library('simdutf', output)
@@ -55,7 +57,7 @@ index f7885cbc..0cdbc94e 100755
  configure_library('cares', output, pkgname='libcares')
  # Only cctest uses gtest; keep it out of the node binary's link line.
  output['variables']['node_shared_gtest_libraries'] = []
-@@ -3164,7 +3194,7 @@ configure_sqlite(output);
+@@ -3164,7 +3196,7 @@ configure_sqlite(output);
  configure_ffi(output);
  configure_library('temporal_capi', output)
  configure_wasi(output)
@@ -64,6 +66,35 @@ index f7885cbc..0cdbc94e 100755
  configure_v8(output, configurations)
  configure_openssl(output)
  configure_quic(output)
+diff --git a/deps/openssl/openssl.gyp b/deps/openssl/openssl.gyp
+--- a/deps/openssl/openssl.gyp
++++ b/deps/openssl/openssl.gyp
+@@ -53,11 +53,23 @@
+         ['node_shared_zlib=="false"', {
+           'dependencies': [ '../zlib/zlib.gyp:zlib' ],
+         }],
+-        ['node_shared_brotli=="false"', {
++        ['node_use_brotli=="true" and node_shared_brotli=="false"', {
+           'dependencies': [ '../brotli/brotli.gyp:brotli' ],
+         }],
+-        ['node_shared_zstd=="false"', {
++        ['node_use_brotli=="false"', {
++          'defines': [ 'OPENSSL_NO_BROTLI' ],
++          'direct_dependent_settings': {
++            'defines': [ 'OPENSSL_NO_BROTLI' ],
++          },
++        }],
++        ['node_use_zstd=="true" and node_shared_zstd=="false"', {
+           'dependencies': [ '../zstd/zstd.gyp:zstd' ],
+         }],
++        ['node_use_zstd=="false"', {
++          'defines': [ 'OPENSSL_NO_ZSTD' ],
++          'direct_dependent_settings': {
++            'defines': [ 'OPENSSL_NO_ZSTD' ],
++          },
++        }],
+       ],
+       'direct_dependent_settings': {
 diff --git a/lib/zlib.js b/lib/zlib.js
 index d5ded609..66608612 100644
 --- a/lib/zlib.js
