@@ -10,6 +10,8 @@ test "resolve rejects exclude conflict with concrete dependency path" {
     shared: false,
     lto: false,
     strip: false,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
   }
   match @resolver.resolve(reg, prof) {
     Err(ExcludeConflict(ex, req_by, path)) => {
@@ -32,6 +34,8 @@ test "resolve rejects mandatory and unverified exclusions" {
     shared: false,
     lto: false,
     strip: false,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
   }
   assert_eq(@resolver.resolve(reg, bad_core), Err(MandatoryExcluded("core")))
 
@@ -42,6 +46,8 @@ test "resolve rejects mandatory and unverified exclusions" {
     shared: false,
     lto: false,
     strip: false,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
   }
   assert_eq(@resolver.resolve(reg, bad_http2), Err(UnverifiedRemoval("http2")))
 
@@ -52,6 +58,8 @@ test "resolve rejects mandatory and unverified exclusions" {
     shared: false,
     lto: false,
     strip: false,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
   }
   assert_eq(
     @resolver.resolve(reg, bad_unknown),
@@ -60,26 +68,30 @@ test "resolve rejects mandatory and unverified exclusions" {
 }
 
 ///|
-/// Verify cute-minimal excludes all upstream-removable features plus wasi cleanly.
-test "resolve accepts cute-minimal profile deterministically" {
+/// Verify cute-p1-minimal excludes wasi, brotli, zstd, and upstream-removable features.
+test "resolve accepts cute-p1-minimal profile deterministically" {
   let reg = @capability.v26_15_0_registry()
   let prof : @resolver.ProfileSpec = {
-    name: "cute-minimal",
+    name: "cute-p1-minimal",
     include_caps: ["core", "filesystem"],
     exclude_caps: [
-      "wasi", "sqlite", "ffi", "amaro", "lief", "sea", "npm", "intl",
-      "inspector", "crypto", "tls", "snapshot", "code_cache",
+      "wasi", "brotli", "zstd", "sqlite", "ffi", "amaro", "lief", "sea",
+      "npm", "intl", "inspector", "crypto", "tls", "snapshot", "code_cache",
     ],
     shared: false,
-    lto: true,
+    lto: false,
     strip: true,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
   }
   match @resolver.resolve(reg, prof) {
     Ok(plan) => {
       assert_true(plan.included.contains("core"))
       assert_true(plan.included.contains("filesystem"))
+      assert_true(plan.included.contains("compression"))
       assert_false(plan.included.contains("wasi"))
-      assert_true(plan.excluded.contains("wasi"))
+      assert_false(plan.included.contains("brotli"))
+      assert_false(plan.included.contains("zstd"))
     }
     Err(e) => fail("unexpected error: " + e.message())
   }

@@ -1,11 +1,24 @@
 ///|
+let patch_0001_wasi : String = "patches/v26.15.0/0001-without-wasi.patch"
+
+///|
+let patch_0002_js2c : String = "patches/v26.15.0/0002-js2c-exclude-file.patch"
+
+///|
+let patch_0003_zstd_brotli : String = "patches/v26.15.0/0003-without-zstd-brotli.patch"
+
+///|
 #derive(Eq, Debug)
 pub(all) struct BuildPlan {
+  lockfile_version : Int
   profile_name : String
+  target : String
+  build_mode : String
   upstream_tag : String
   upstream_commit : String
   configure_flags : Array[String]
   patches : Array[String]
+  js2c_excludes : Array[String]
   included_capabilities : Array[String]
   excluded_capabilities : Array[String]
   strip_binary : Bool
@@ -19,17 +32,18 @@ fn push_unique(arr : Array[String], val : String) -> Unit {
 }
 
 ///|
-/// Lower a resolved capability plan into concrete upstream configure.py flags
-/// and minimal patch files.
+/// Lower a resolved capability plan into concrete upstream configure.py flags,
+/// ordered minimal patch files, and physical js2c exclude entries.
 pub fn build_plan(
   reg : @capability.Registry,
   resolved : @resolver.ResolvedPlan,
 ) -> BuildPlan {
   let flags : Array[String] = []
   let patches : Array[String] = []
+  let js2c_excludes : Array[String] = []
   for ex in resolved.excluded {
     match reg.find(ex) {
-      Some(cap) =>
+      Some(cap) => {
         match cap.removal {
           UpstreamFull(flag) | UpstreamNativeOnly(flag) =>
             push_unique(flags, flag)
@@ -39,9 +53,26 @@ pub fn build_plan(
           }
           MandatoryBootstrap | Unverified => ()
         }
+        if resolved.apply_js2c_excludes {
+          for path in cap.js2c_excludes {
+            push_unique(js2c_excludes, path)
+          }
+        }
+      }
       None => ()
     }
   }
+  if resolved.apply_js2c_excludes && js2c_excludes.length() > 0 {
+    push_unique(patches, patch_0002_js2c)
+  }
+  // Patch stack ordering: 0003 builds on 0002, and 0002 builds on 0001.
+  if patches.contains(patch_0003_zstd_brotli) {
+    push_unique(patches, patch_0002_js2c)
+    push_unique(patches, patch_0001_wasi)
+  } else if patches.contains(patch_0002_js2c) {
+    push_unique(patches, patch_0001_wasi)
+  }
+
   if resolved.shared {
     push_unique(flags, "--shared")
   }
@@ -50,15 +81,57 @@ pub fn build_plan(
   }
   flags.sort_by(fn(a, b) { a.lexical_compare(b) })
   patches.sort_by(fn(a, b) { a.lexical_compare(b) })
+  js2c_excludes.sort_by(fn(a, b) { a.lexical_compare(b) })
+  let build_mode = if resolved.shared { "libnode" } else { "executable" }
   {
+    lockfile_version: 1,
     profile_name: resolved.profile_name,
+    target: resolved.target,
+    build_mode,
     upstream_tag: resolved.upstream_tag,
     upstream_commit: resolved.upstream_commit,
     configure_flags: flags,
     patches,
+    js2c_excludes,
     included_capabilities: resolved.included,
     excluded_capabilities: resolved.excluded,
     strip_binary: resolved.strip,
+  }
+}
+
+///|
+/// Parse a declarative cute.toml string, verify its upstream pin against `reg`,
+/// resolve capabilities, and lower into a deterministic BuildPlan / lockfile.
+pub fn plan_from_toml(
+  reg : @capability.Registry,
+  toml_text : String,
+  fallback_name : String,
+) -> Result[BuildPlan, String] {
+  let parsed = match @profile.parse_toml(toml_text, fallback_name) {
+    Ok(p) => p
+    Err(e) => return Err(e.message())
+  }
+  if parsed.upstream_version != reg.upstream_tag {
+    return Err(
+      "upstream version mismatch: profile pins '" +
+      parsed.upstream_version +
+      "', registry supports '" +
+      reg.upstream_tag +
+      "'",
+    )
+  }
+  if parsed.upstream_commit != reg.upstream_commit {
+    return Err(
+      "upstream commit mismatch: profile pins '" +
+      parsed.upstream_commit +
+      "', registry pins '" +
+      reg.upstream_commit +
+      "'",
+    )
+  }
+  match @resolver.resolve(reg, parsed.to_spec()) {
+    Ok(res) => Ok(build_plan(reg, res))
+    Err(e) => Err(e.message())
   }
 }
 
@@ -74,11 +147,15 @@ fn json_str_array(items : Array[String]) -> Json {
 ///|
 pub fn BuildPlan::to_json_string(self : BuildPlan) -> String {
   let obj : Map[String, Json] = {
+    "lockfile_version": Json::number(self.lockfile_version.to_double()),
     "profile": Json::string(self.profile_name),
+    "target": Json::string(self.target),
+    "build_mode": Json::string(self.build_mode),
     "upstream_tag": Json::string(self.upstream_tag),
     "upstream_commit": Json::string(self.upstream_commit),
     "configure_flags": json_str_array(self.configure_flags),
     "patches": json_str_array(self.patches),
+    "js2c_excludes": json_str_array(self.js2c_excludes),
     "included_capabilities": json_str_array(self.included_capabilities),
     "excluded_capabilities": json_str_array(self.excluded_capabilities),
     "strip_binary": Json::boolean(self.strip_binary),
@@ -87,7 +164,7 @@ pub fn BuildPlan::to_json_string(self : BuildPlan) -> String {
 }
 
 ///|
-/// Built-in P0 comparison profiles matching Section 14 of the project handoff.
+/// Built-in P0 & P1 comparison profiles.
 pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
   match name {
     "upstream-full" =>
@@ -98,6 +175,8 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         shared: false,
         lto: false,
         strip: false,
+        target: "linux-amd64",
+        apply_js2c_excludes: false,
       })
     "upstream-minimal" =>
       Some({
@@ -110,6 +189,8 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         shared: false,
         lto: false,
         strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: false,
       })
     "cute-minimal" =>
       Some({
@@ -122,6 +203,38 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         shared: false,
         lto: false,
         strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: false,
+      })
+    "cute-p1-minimal" =>
+      Some({
+        name: "cute-p1-minimal",
+        include_caps: ["core", "filesystem"],
+        exclude_caps: [
+          "crypto", "tls", "inspector", "intl", "sqlite", "ffi", "amaro",
+          "lief", "sea", "npm", "snapshot", "code_cache", "wasi", "brotli",
+          "zstd",
+        ],
+        shared: false,
+        lto: false,
+        strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: true,
+      })
+    "cute-p1-libnode" =>
+      Some({
+        name: "cute-p1-libnode",
+        include_caps: ["core", "filesystem"],
+        exclude_caps: [
+          "crypto", "tls", "inspector", "intl", "sqlite", "ffi", "amaro",
+          "lief", "sea", "npm", "snapshot", "code_cache", "wasi", "brotli",
+          "zstd",
+        ],
+        shared: true,
+        lto: false,
+        strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: true,
       })
     "cute-desktop" =>
       Some({
@@ -129,19 +242,26 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         include_caps: ["core", "filesystem", "networking", "http", "tls"],
         exclude_caps: [
           "inspector", "sqlite", "ffi", "amaro", "lief", "sea", "npm", "wasi",
+          "brotli", "zstd",
         ],
         shared: true,
         lto: true,
         strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: true,
       })
     "cute-cli" =>
       Some({
         name: "cute-cli",
         include_caps: ["core", "filesystem", "networking", "http", "tls"],
-        exclude_caps: ["inspector", "ffi", "lief", "sea", "npm", "wasi"],
+        exclude_caps: [
+          "inspector", "ffi", "lief", "sea", "npm", "wasi", "brotli", "zstd",
+        ],
         shared: false,
         lto: true,
         strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: true,
       })
     _ => None
   }

@@ -4,32 +4,47 @@
 
 A customizable, lightweight Node.js runtime builder. Bundlers tree-shake your application; `nodecute` tree-shakes Node.js itself — targeting upstream Node.js with minimal patches, dependency-aware resolution, and verified physical elimination.
 
-## Current Status: Phase P0 Completion Gate Passed (`linux-amd64`)
+## Current Status: Phase P1 Complete (`linux-amd64`, Executable + `libnode.so.147`)
 
 - **Pinned upstream**: Node.js **`v26.15.0`** ('Lithium', Active LTS) — commit `d818f1a89471e73fe9d139b743784b7a9d24224c` ([release notes](https://nodejs.org/en/blog/release/v26.15.0))
-- **Verified CI Benchmark Run**: [`P0 PoC Benchmark & Physical Elimination` #49806964265](https://github.com/f4ah6o/nodecute/actions/runs/49806964265) (`ubuntu-latest`, `Ubuntu 26.04.1 LTS`, `g++ 15.2.0`, `GNU ld 2.46`, `ninja 1.13.2`)
+- **Verified CI Runs**:
+  - P0 baseline: [`P0 PoC Benchmark & Physical Elimination` #49806964265](https://github.com/f4ah6o/nodecute/actions/runs/49806964265)
+  - P1 executable + `libnode`: [`P1 Benchmark & libnode Verification` #49906732379](https://github.com/f4ah6o/nodecute/actions/runs/49906732379) & [`#49927253604`](https://github.com/f4ah6o/nodecute/actions/runs/49927253604) (`Ubuntu 26.04.1 LTS`, `g++ 15.2.0`, `GNU ld 2.46`, `ninja 1.13.2`)
 
-### Measured Binary Sizes (`linux-amd64`, Exact Bytes)
+### Measured Binary Sizes — Standalone Executable (`node`, `linux-amd64`)
 
-All figures below are real measured values from CI run `#49806964265` ([machine-readable JSON](benchmarks/p0-results-v26.15.0-linux-amd64.json)). The sole difference between `upstream-minimal` and `cute-minimal` is `--without-wasi` (`patches/v26.15.0/0001-without-wasi.patch`).
+All figures are exact measured byte counts ([P0 JSON](benchmarks/p0-results-v26.15.0-linux-amd64.json), [P1 JSON](benchmarks/p1-results-v26.15.0-linux-amd64.json), [P1 Report](benchmarks/p1-report.md)).
 
-| Metric | `upstream-full` | `upstream-minimal` | `cute-minimal` | `full → cute` | Isolated `minimal → cute` |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Unstripped ELF (`node`) | 158,645,800 B | 82,685,168 B | 82,246,416 B | -48.16% | -438,752 B (-0.53%) |
-| Stripped ELF (`--strip-unneeded`) | 133,671,256 B | 61,392,008 B | 61,047,944 B | -54.33% | -344,064 B (-0.56%) |
-| `gzip -9` (`gzip 1.14`) | 50,124,537 B | 22,024,039 B | 21,932,551 B | -56.24% | -91,488 B (-0.42%) |
-| `brotli -q 11` (`brotli 1.2.0`) | 33,524,214 B | 15,253,083 B | 15,192,498 B | -54.68% | -60,585 B (-0.40%) |
-| `zstd -19` (`zstd v1.6.0`) | 36,369,878 B | 16,290,231 B | 16,226,019 B | -55.39% | -64,212 B (-0.39%) |
-| Total dist (`stripped + ldd`) | 139,745,488 B | 67,466,240 B | 67,122,176 B | -51.97% | -344,064 B (-0.51%) |
-| Peak RSS (`node -e ""`) | 51,616 KB | 44,528 KB | 44,232 KB | -7,384 KB | -296 KB |
-| `libnode` (`--shared`) | unverified | unverified | unverified | — | Deferred to P1 |
+| Metric | `upstream-full` | `upstream-minimal` | P0 `cute-minimal` (`--without-wasi`) | P1 `cute-p1-minimal` (`+js2c, -brotli, -zstd`) | `full -> P1` | `minimal -> P1` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unstripped ELF (`node`) | 158,645,800 B | 82,685,168 B | 82,246,416 B | **79,077,136 B** | -50.15% | -3,608,032 B (-4.36%) |
+| Stripped ELF (`node`) | 133,671,256 B | 61,392,008 B | 61,047,944 B | **57,967,208 B** | -56.63% | -3,424,800 B (-5.58%) |
+| `gzip -9` (`gzip 1.14`) | 50,124,537 B | 22,024,039 B | 21,932,551 B | **20,832,575 B** | -58.44% | -1,191,464 B (-5.41%) |
+| `brotli -q 11` (`brotli 1.2.0`) | 33,524,214 B | 15,253,083 B | 15,192,498 B | **14,346,214 B** | -57.21% | -906,869 B (-5.95%) |
+| `zstd -19` (`zstd v1.6.0`) | 36,369,878 B | 16,290,231 B | 16,226,019 B | **15,319,452 B** | -57.88% | -970,779 B (-5.96%) |
+| Total dist (`stripped + ldd`) | 139,745,488 B | 67,466,240 B | 67,122,176 B | **64,041,440 B** | -54.17% | -3,424,800 B (-5.08%) |
+| Peak RSS (`node -e ""`) | 51,616 KB | 44,528 KB | 44,232 KB | **44,028 KB** | -7,588 KB | -500 KB |
 
-### Key P0 Verification Highlights
+### Measured Binary Sizes — Embeddable `libnode.so.147` (`--shared`, `linux-amd64`)
 
-- **Physical Elimination (7/7 verified on `cute-minimal`)**: `0` WASI entries in `out/Release/gen/node_javascript.cc`, `0` compiled `node_wasi`/`uvwasi` objects, `0` linker-map references (vs `1,339` in `upstream-minimal`), `0` unstripped `nm`/`readelf` WASI symbols (vs `1,488`/`661`), `0` stripped `strings` hits, `process.versions.uvwasi` absent, `wasi` absent from `module.builtinModules`, and both `require('node:wasi')` and `import('node:wasi')` throwing `ERR_UNKNOWN_BUILTIN_MODULE`.
-- **Behavioral Compatibility (12/12 PASS)**: `bootstrap`, `commonjs`, `esm`, `buffer`, `filesystem`, `event_loop`, `timers`, `streams`, `networking`, `worker_threads`, `child_process`, and `process_lifecycle` all pass identically against `upstream-minimal`.
-- **Bootstrap Dependency Audit (`upstream/v26.15.0/bootstrap_audit.json`)**: Naive static reachability from `lib/internal/bootstrap/` covers `284` JS modules (`65` C++ bindings), but strict top-level unconditional dependencies drop to **`94` JS modules (-66.9%)** and **`33` C++ bindings**, proving `32` bindings (including `http2`, `zlib`, `cares_wrap`, `report`, `crypto`, `inspector`) are lazy/conditional only.
-- **Pure MoonBit Core & CLI**: `core/capability`, `core/graph`, `core/resolver`, `core/plan`, and `cmd/cute` compile and pass all tests on both `--target native` and `--target js`.
+| Metric | `upstream-minimal-libnode` | P1 `cute-p1-libnode` | Isolated P1 Delta |
+| --- | ---: | ---: | ---: |
+| Unstripped `libnode.so.147` | 103,120,208 B | **99,530,192 B** | -3,590,016 B (-3.48%) |
+| Stripped `libnode.so.147` (`--strip-unneeded`) | 79,594,016 B | **76,186,144 B** | -3,407,872 B (-4.28%) |
+| `gzip -9` | 26,785,603 B | **25,618,350 B** | -1,167,253 B (-4.36%) |
+| `brotli -q 11` | 18,328,788 B | **17,440,359 B** | -888,429 B (-4.85%) |
+| `zstd -19` | 19,663,287 B | **18,706,498 B** | -956,789 B (-4.87%) |
+| `.text` / `.rodata` | 58.71 MB / 11.53 MB | **56.92 MB / 10.15 MB** | -1.80 MB / -1.38 MB (-11.95% `.rodata`) |
+| Total dist (`stripped + ldd`) | 85,668,248 B | **82,260,376 B** | -3,407,872 B (-3.98%) |
+
+### Key Verification Highlights
+
+- **Multi-Layer Physical Elimination (Verified on both `node` and `libnode.so.147`)**:
+  - `js2c` `out/Release/gen/node_javascript.cc` shrunk from `7,587,250 B` to `6,711,965 B` (**-11.54%**), with `0 / 8` disabled JS modules (`wasi`, `sqlite`, `ffi`, `inspector`, `crypto`, `tls`, `https`, `http2`) embedded.
+  - `0` compiled `.o` objects, `0` unstripped `nm -C` symbols, and `0` linker-map references for `node_wasi`, `uvwasi`, `brotli`, and `zstd` (vs `71` compiled objects and `754` unstripped symbols in `upstream-minimal-libnode`).
+  - `process.versions.{uvwasi,brotli,zstd}` absent while `process.versions.zlib` remains active; `module.builtinModules.length` drops from `65` to `56`.
+- **Differential Compatibility (17/17 Verified)**: All `13` retained core suites (including `zlib` `gzip`/`deflate`, `worker_threads`, `child_process`, `esm`, `networking`, `streams`) pass identically, while excluded APIs throw explicit errors (`ERR_UNKNOWN_BUILTIN_MODULE`, `ERR_BROTLI_DISABLED`, `ERR_ZSTD_DISABLED`).
+- **Pure MoonBit Core & CLI**: `core/profile`, `core/capability`, `core/graph`, `core/resolver`, `core/plan`, and `cmd/cute` compile with zero warnings and pass all tests on both `--target native` and `--target js`.
 
 ## Quickstart
 
@@ -41,13 +56,17 @@ moon test --target js
 moon run --target native cmd/cute -- list
 moon run --target native cmd/cute -- inspect cute-minimal
 moon run --target native cmd/cute -- plan cute-minimal
+moon run --target native cmd/cute -- plan-toml profiles/cute-p1-libnode.toml
 ```
 
 ## Repository Layout
 
-- `core/` — Pure MoonBit capability registry, dependency graph, resolver, and build planner (`native` + `js`)
-- `cmd/cute/` — `cute` CLI entrypoint
+- `core/` — Pure MoonBit `cute.toml` parser, capability registry, dependency graph, resolver, and deterministic JSON Build Plan / Lockfile v1 planner (`native` + `js`)
+- `cmd/cute/` — `cute` CLI entrypoint (`list`, `inspect`, `plan`, `plan-toml`)
 - `upstream/v26.15.0/` — Machine-readable inventories, `bootstrap_audit.json`, `pin.json`, and P0 final report (`p0_findings.md`)
-- `patches/v26.15.0/` — Minimal upstream selective-build patches (`0001-without-wasi.patch`, 9 files, +83/-9 lines)
-- `profiles/` — Declarative profile templates (`upstream-full`, `upstream-minimal`, `cute-minimal`, `cute-desktop`, `cute-cli`)
-- `benchmarks/` — Measured P0 benchmark results (`p0-results-v26.15.0-linux-amd64.json`, `p0-baseline.md`) and CI workflow (`.github/workflows/p0-poc-benchmark.yml`)
+- `patches/v26.15.0/` — Minimal upstream selective-build patch stack:
+  - `0001-without-wasi.patch` — `--without-wasi`
+  - `0002-js2c-exclude-file.patch` — `tools/js2c.cc --exclude-file` physical JS pruning
+  - `0003-without-zstd-brotli.patch` — `--without-brotli` and `--without-zstd`
+- `profiles/` — Declarative `cute.toml` profiles (`cute-p1-minimal.toml`, `cute-p1-libnode.toml`, plus P0 baselines)
+- `benchmarks/` — Measured P0 & P1 benchmark JSON artifacts, reports (`p0-baseline.md`, `p1-report.md`), and CI workflows (`.github/workflows/p0-poc-benchmark.yml`, `.github/workflows/p1-benchmark.yml`)

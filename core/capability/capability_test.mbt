@@ -15,8 +15,9 @@ test "v26.15.0 registry has no dangling dependency targets" {
 }
 
 ///|
-/// Verify the P0 PoC capability (wasi) maps to its minimal upstream patch.
-test "wasi capability declares PatchFull removal with v26.15.0 patch" {
+/// Verify P0 (wasi) and P1 (brotli, zstd) patch-backed capabilities declare
+/// exact flags and ordered patch files.
+test "patch-backed capabilities declare PatchFull removal with v26.15.0 patches" {
   let reg = @capability.v26_15_0_registry()
   match reg.find("wasi") {
     Some(cap) => {
@@ -28,7 +29,30 @@ test "wasi capability declares PatchFull removal with v26.15.0 patch" {
           "patches/v26.15.0/0001-without-wasi.patch",
         ),
       )
+      assert_eq(cap.js2c_excludes, ["lib/wasi.js"])
     }
     None => fail("wasi capability missing")
+  }
+  match reg.find("brotli") {
+    Some(cap) =>
+      assert_eq(
+        cap.removal,
+        @capability.RemovalStatus::PatchFull(
+          "--without-brotli",
+          "patches/v26.15.0/0003-without-zstd-brotli.patch",
+        ),
+      )
+    None => fail("brotli capability missing")
+  }
+  match reg.find("zstd") {
+    Some(cap) =>
+      assert_eq(
+        cap.removal,
+        @capability.RemovalStatus::PatchFull(
+          "--without-zstd",
+          "patches/v26.15.0/0003-without-zstd-brotli.patch",
+        ),
+      )
+    None => fail("zstd capability missing")
   }
 }

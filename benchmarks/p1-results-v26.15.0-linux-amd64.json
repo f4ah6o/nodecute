@@ -1,0 +1,444 @@
+{
+  "schema_version": 1,
+  "phase": "P1",
+  "upstream": {
+    "tag": "v26.15.0",
+    "codename": "Lithium",
+    "lts": "Active LTS",
+    "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+    "release_url": "https://nodejs.org/en/blog/release/v26.15.0"
+  },
+  "environment": {
+    "os": "Ubuntu 26.04.1 LTS",
+    "arch": "linux-amd64",
+    "gxx": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "ld": "GNU ld (GNU Binutils for Ubuntu) 2.46",
+    "ninja": "1.13.2",
+    "gzip": "gzip 1.14 (level -9)",
+    "brotli": "brotli 1.2.0 (quality -q 11)",
+    "zstd": "zstd v1.6.0 (level -19)"
+  },
+  "patch_stack": [
+    "patches/v26.15.0/0001-without-wasi.patch",
+    "patches/v26.15.0/0002-js2c-exclude-file.patch",
+    "patches/v26.15.0/0003-without-zstd-brotli.patch"
+  ],
+  "ci_references": {
+    "p0_baseline_run": "https://github.com/f4ah6o/nodecute/actions/runs/49806964265",
+    "p1_run_1": "https://github.com/f4ah6o/nodecute/actions/runs/49906732379",
+    "p1_run_2": "https://github.com/f4ah6o/nodecute/actions/runs/49927253604"
+  },
+  "profiles": {
+    "cute-p1-minimal": {
+      "profile": "cute-p1-minimal",
+      "mode": "executable",
+      "apply_patches": true,
+      "ci_job_url": "https://github.com/f4ah6o/nodecute/actions/runs/49906732379/job/153808458365",
+      "node_binary": {
+        "path": "out/Release/node",
+        "unstripped_bytes": 79077136,
+        "stripped_bytes": 57967208,
+        "gzip_9_bytes": 20832575,
+        "brotli_11_bytes": 14346214,
+        "zstd_19_bytes": 15319452,
+        "sections": {
+          ".text": 40166064,
+          ".rodata": 9954872,
+          ".data": 280728,
+          ".bss": 303552,
+          ".eh_frame": 2945816
+        },
+        "dynamic_libs": {
+          "libstdc++.so.6": 2764384,
+          "libm.so.6": 919848,
+          "libgcc_s.so.1": 183008,
+          "libc.so.6": 2206992
+        },
+        "dynamic_libs_total_bytes": 6074232,
+        "total_dist_bytes": 64041440
+      },
+      "libnode_binary": null,
+      "physical_elimination": {
+        "js2c_node_javascript_cc_bytes": 6711965,
+        "js2c_hidden_modules_present": {
+          "wasi": false,
+          "sqlite": false,
+          "ffi": false,
+          "inspector": false,
+          "crypto": false,
+          "tls": false,
+          "https": false,
+          "http2": false
+        },
+        "object_counts": {
+          "node_wasi": 0,
+          "uvwasi": 0,
+          "brotli": 0,
+          "zstd": 0
+        },
+        "unstripped_nm_counts": {
+          "wasi": 0,
+          "brotli": 0,
+          "zstd": 0
+        },
+        "linker_map_counts": {
+          "uvwasi": 0,
+          "brotli": 0,
+          "zstd": 0
+        }
+      },
+      "runtime": {
+        "cold_startup_median_ms": 49.94,
+        "peak_rss_kb": 44028,
+        "versions": {
+          "node": "26.15.0",
+          "zlib": true,
+          "uvwasi": false,
+          "brotli": false,
+          "zstd": false
+        },
+        "builtin_has_wasi": false,
+        "builtin_count": 56
+      },
+      "compatibility": {
+        "bootstrap": "PASS",
+        "commonjs": "PASS",
+        "esm": "PASS",
+        "buffer": "PASS",
+        "filesystem": "PASS",
+        "event_loop": "PASS",
+        "timers": "PASS",
+        "streams": "PASS",
+        "networking": "PASS",
+        "worker_threads": "PASS",
+        "child_process": "PASS",
+        "process_lifecycle": "PASS",
+        "zlib_gzip_deflate": "PASS",
+        "wasi_api": "EXCLUDED",
+        "wasi_esm": "EXCLUDED",
+        "brotli_api": "EXCLUDED",
+        "zstd_api": "EXCLUDED"
+      }
+    },
+    "upstream-minimal-libnode": {
+      "profile": "upstream-minimal-libnode",
+      "mode": "libnode",
+      "apply_patches": false,
+      "ci_job_url": "https://github.com/f4ah6o/nodecute/actions/runs/49906732379/job/153808458087",
+      "node_binary": {
+        "path": "out/Release/node",
+        "unstripped_bytes": 15960,
+        "stripped_bytes": 14464,
+        "gzip_9_bytes": 1862,
+        "brotli_11_bytes": 1748,
+        "zstd_19_bytes": 1674,
+        "sections": {
+          ".text": 249,
+          ".rodata": 4,
+          ".data": 16,
+          ".bss": 8,
+          ".eh_frame": 160
+        }
+      },
+      "libnode_binary": {
+        "path": "out/Release/lib/libnode.so.147",
+        "unstripped_bytes": 103120208,
+        "stripped_bytes": 79594016,
+        "gzip_9_bytes": 26785603,
+        "brotli_11_bytes": 18328788,
+        "zstd_19_bytes": 19663287,
+        "sections": {
+          ".text": 58713840,
+          ".rodata": 11530688,
+          ".data": 325944,
+          ".bss": 307408,
+          ".eh_frame": 3589152
+        },
+        "dynamic_libs": {
+          "libstdc++.so.6": 2764384,
+          "libm.so.6": 919848,
+          "libgcc_s.so.1": 183008,
+          "libc.so.6": 2206992
+        },
+        "dynamic_libs_total_bytes": 6074232,
+        "total_dist_bytes": 85668248
+      },
+      "physical_elimination": {
+        "js2c_node_javascript_cc_bytes": 7587250,
+        "js2c_hidden_modules_present": {
+          "wasi": true,
+          "sqlite": true,
+          "ffi": true,
+          "inspector": true,
+          "crypto": true,
+          "tls": true,
+          "https": true,
+          "http2": true
+        },
+        "object_counts": {
+          "node_wasi": 1,
+          "uvwasi": 9,
+          "brotli": 35,
+          "zstd": 26
+        },
+        "unstripped_nm_counts": {
+          "wasi": 569,
+          "brotli": 176,
+          "zstd": 9
+        },
+        "linker_map_counts": {
+          "uvwasi": 2,
+          "brotli": 2,
+          "zstd": 2
+        }
+      },
+      "runtime": {
+        "cold_startup_median_ms": 56.14,
+        "peak_rss_kb": 44940,
+        "versions": {
+          "node": "26.15.0",
+          "zlib": true,
+          "uvwasi": true,
+          "brotli": true,
+          "zstd": true
+        },
+        "builtin_has_wasi": true,
+        "builtin_count": 65
+      },
+      "compatibility": {
+        "bootstrap": "PASS",
+        "commonjs": "PASS",
+        "esm": "PASS",
+        "buffer": "PASS",
+        "filesystem": "PASS",
+        "event_loop": "PASS",
+        "timers": "PASS",
+        "streams": "PASS",
+        "networking": "PASS",
+        "worker_threads": "PASS",
+        "child_process": "PASS",
+        "process_lifecycle": "PASS",
+        "zlib_gzip_deflate": "PASS",
+        "wasi_api": "PASS",
+        "wasi_esm": "PASS",
+        "brotli_api": "PASS",
+        "zstd_api": "PASS"
+      }
+    },
+    "cute-p1-libnode": {
+      "profile": "cute-p1-libnode",
+      "mode": "libnode",
+      "apply_patches": true,
+      "ci_job_url": "https://github.com/f4ah6o/nodecute/actions/runs/49927253604/job/153881224695",
+      "node_binary": {
+        "path": "out/Release/node",
+        "unstripped_bytes": 15960,
+        "stripped_bytes": 14464,
+        "gzip_9_bytes": 1862,
+        "brotli_11_bytes": 1748,
+        "zstd_19_bytes": 1674,
+        "sections": {
+          ".text": 249,
+          ".rodata": 4,
+          ".data": 16,
+          ".bss": 8,
+          ".eh_frame": 160
+        }
+      },
+      "libnode_binary": {
+        "path": "out/Release/lib/libnode.so.147",
+        "unstripped_bytes": 99530192,
+        "stripped_bytes": 76186144,
+        "gzip_9_bytes": 25618350,
+        "brotli_11_bytes": 17440359,
+        "zstd_19_bytes": 18706498,
+        "sections": {
+          ".text": 56916080,
+          ".rodata": 10152800,
+          ".data": 325944,
+          ".bss": 303312,
+          ".eh_frame": 3532816
+        },
+        "dynamic_libs": {
+          "libstdc++.so.6": 2764384,
+          "libm.so.6": 919848,
+          "libgcc_s.so.1": 183008,
+          "libc.so.6": 2206992
+        },
+        "dynamic_libs_total_bytes": 6074232,
+        "total_dist_bytes": 82260376
+      },
+      "physical_elimination": {
+        "js2c_node_javascript_cc_bytes": 6711968,
+        "js2c_hidden_modules_present": {
+          "wasi": false,
+          "sqlite": false,
+          "ffi": false,
+          "inspector": false,
+          "crypto": false,
+          "tls": false,
+          "https": false,
+          "http2": false
+        },
+        "object_counts": {
+          "node_wasi": 0,
+          "uvwasi": 0,
+          "brotli": 0,
+          "zstd": 0
+        },
+        "unstripped_nm_counts": {
+          "wasi": 0,
+          "brotli": 0,
+          "zstd": 0
+        },
+        "linker_map_counts": {
+          "uvwasi": 0,
+          "brotli": 0,
+          "zstd": 0
+        }
+      },
+      "runtime": {
+        "cold_startup_median_ms": 56.25,
+        "peak_rss_kb": 44476,
+        "versions": {
+          "node": "26.15.0",
+          "zlib": true,
+          "uvwasi": false,
+          "brotli": false,
+          "zstd": false
+        },
+        "builtin_has_wasi": false,
+        "builtin_count": 56
+      },
+      "compatibility": {
+        "bootstrap": "PASS",
+        "commonjs": "PASS",
+        "esm": "PASS",
+        "buffer": "PASS",
+        "filesystem": "PASS",
+        "event_loop": "PASS",
+        "timers": "PASS",
+        "streams": "PASS",
+        "networking": "PASS",
+        "worker_threads": "PASS",
+        "child_process": "PASS",
+        "process_lifecycle": "PASS",
+        "zlib_gzip_deflate": "PASS",
+        "wasi_api": "EXCLUDED",
+        "wasi_esm": "EXCLUDED",
+        "brotli_api": "EXCLUDED",
+        "zstd_api": "EXCLUDED"
+      }
+    }
+  },
+  "deltas": {
+    "cute_p1_minimal_vs_p0_upstream_full": {
+      "unstripped_bytes": {
+        "bytes": -79568664,
+        "percent": -50.1549
+      },
+      "stripped_bytes": {
+        "bytes": -75704048,
+        "percent": -56.6345
+      },
+      "gzip_9_bytes": {
+        "bytes": -29291962,
+        "percent": -58.4384
+      },
+      "brotli_11_bytes": {
+        "bytes": -19178000,
+        "percent": -57.2064
+      },
+      "zstd_19_bytes": {
+        "bytes": -21050426,
+        "percent": -57.8787
+      },
+      "total_dist_bytes": {
+        "bytes": -75704048,
+        "percent": -54.1728
+      }
+    },
+    "cute_p1_minimal_vs_p0_upstream_minimal": {
+      "unstripped_bytes": {
+        "bytes": -3608032,
+        "percent": -4.3636
+      },
+      "stripped_bytes": {
+        "bytes": -3424800,
+        "percent": -5.5786
+      },
+      "gzip_9_bytes": {
+        "bytes": -1191464,
+        "percent": -5.4098
+      },
+      "brotli_11_bytes": {
+        "bytes": -906869,
+        "percent": -5.9455
+      },
+      "zstd_19_bytes": {
+        "bytes": -970779,
+        "percent": -5.9593
+      },
+      "total_dist_bytes": {
+        "bytes": -3424800,
+        "percent": -5.0763
+      }
+    },
+    "cute_p1_minimal_vs_p0_cute_minimal": {
+      "unstripped_bytes": {
+        "bytes": -3169280,
+        "percent": -3.8534
+      },
+      "stripped_bytes": {
+        "bytes": -3080736,
+        "percent": -5.0464
+      },
+      "gzip_9_bytes": {
+        "bytes": -1099976,
+        "percent": -5.0153
+      },
+      "brotli_11_bytes": {
+        "bytes": -846284,
+        "percent": -5.5704
+      },
+      "zstd_19_bytes": {
+        "bytes": -906567,
+        "percent": -5.5871
+      },
+      "total_dist_bytes": {
+        "bytes": -3080736,
+        "percent": -4.5897
+      }
+    },
+    "cute_p1_libnode_vs_upstream_minimal_libnode": {
+      "unstripped_bytes": {
+        "bytes": -3590016,
+        "percent": -3.4814
+      },
+      "stripped_bytes": {
+        "bytes": -3407872,
+        "percent": -4.2816
+      },
+      "gzip_9_bytes": {
+        "bytes": -1167253,
+        "percent": -4.3578
+      },
+      "brotli_11_bytes": {
+        "bytes": -888429,
+        "percent": -4.8472
+      },
+      "zstd_19_bytes": {
+        "bytes": -956789,
+        "percent": -4.8659
+      },
+      "total_dist_bytes": {
+        "bytes": -3407872,
+        "percent": -3.978
+      }
+    },
+    "js2c_node_javascript_cc_libnode": {
+      "bytes": -875282,
+      "percent": -11.5362
+    }
+  }
+}

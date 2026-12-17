@@ -1,0 +1,460 @@
+diff --git a/configure.py b/configure.py
+index f7885cbc..0cdbc94e 100755
+--- a/configure.py
++++ b/configure.py
+@@ -1133,6 +1133,18 @@ parser.add_argument('--js2c-exclude-file',
+     default=None,
+     help='optional newline-separated list of lib/ JS paths or prefixes to exclude from js2c')
+ 
++parser.add_argument('--without-brotli',
++    action='store_true',
++    dest='without_brotli',
++    default=None,
++    help='build without Brotli compression support (physically removes deps/brotli)')
++
++parser.add_argument('--without-zstd',
++    action='store_true',
++    dest='without_zstd',
++    default=None,
++    help='build without Zstd compression support (physically removes deps/zstd)')
++
+ parser.add_argument('--experimental-quic',
+     action='store_true',
+     dest='experimental_quic',
+@@ -2572,6 +2584,24 @@ def configure_wasi(o):
+ 
+   configure_library('uvwasi', o)
+ 
++def configure_brotli(o):
++  o['variables']['node_use_brotli'] = b(not options.without_brotli)
++  if options.without_brotli:
++    if options.shared_brotli:
++      error('--without-brotli is incompatible with --shared-brotli')
++    return
++
++  configure_library('brotli', o, pkgname=['libbrotlidec', 'libbrotlienc'])
++
++def configure_zstd(o):
++  o['variables']['node_use_zstd'] = b(not options.without_zstd)
++  if options.without_zstd:
++    if options.shared_zstd:
++      error('--without-zstd is incompatible with --shared-zstd')
++    return
++
++  configure_library('zstd', o, pkgname='libzstd')
++
+ def bundled_ffi_supported(os_name, target_arch):
+   if target_arch == 'x86':
+     target_arch = 'ia32'
+@@ -3148,7 +3178,7 @@ configure_library('abseil', output, pkgname=[
+ configure_library('ada', output)
+ configure_library('simdjson', output)
+ configure_library('simdutf', output)
+-configure_library('brotli', output, pkgname=['libbrotlidec', 'libbrotlienc'])
++configure_brotli(output)
+ configure_library('cares', output, pkgname='libcares')
+ # Only cctest uses gtest; keep it out of the node binary's link line.
+ output['variables']['node_shared_gtest_libraries'] = []
+@@ -3164,7 +3194,7 @@ configure_sqlite(output);
+ configure_ffi(output);
+ configure_library('temporal_capi', output)
+ configure_wasi(output)
+-configure_library('zstd', output, pkgname='libzstd')
++configure_zstd(output)
+ configure_v8(output, configurations)
+ configure_openssl(output)
+ configure_quic(output)
+diff --git a/lib/zlib.js b/lib/zlib.js
+index d5ded609..66608612 100644
+--- a/lib/zlib.js
++++ b/lib/zlib.js
+@@ -1029,6 +1029,11 @@ const brotliDefaultOpts = {
+ };
+ function Brotli(opts, mode) {
+   assert(mode === BROTLI_DECODE || mode === BROTLI_ENCODE);
++  if (binding.BrotliEncoder === undefined || binding.BrotliDecoder === undefined) {
++    const err = new Error('Brotli support is disabled in this Node.js build');
++    err.code = 'ERR_BROTLI_DISABLED';
++    throw err;
++  }
+ 
+   brotliInitParamsArray.fill(-1);
+   if (opts?.params) {
+@@ -1104,6 +1109,11 @@ const zstdDefaultOpts = {
+ class Zstd extends ZlibBase {
+   constructor(opts, mode, initParamsArray, maxParam) {
+     assert(mode === ZSTD_COMPRESS || mode === ZSTD_DECOMPRESS);
++    if (binding.ZstdCompress === undefined || binding.ZstdDecompress === undefined) {
++      const err = new Error('Zstd support is disabled in this Node.js build');
++      err.code = 'ERR_ZSTD_DISABLED';
++      throw err;
++    }
+ 
+     initParamsArray.fill(-1);
+     if (opts?.params) {
+@@ -1206,18 +1216,33 @@ function createDefaultHandle(mode, writeState) {
+   switch (mode) {
+     case BROTLI_ENCODE:
+     case BROTLI_DECODE:
++      if (binding.BrotliEncoder === undefined || binding.BrotliDecoder === undefined) {
++        const err = new Error('Brotli support is disabled in this Node.js build');
++        err.code = 'ERR_BROTLI_DISABLED';
++        throw err;
++      }
+       handle = mode === BROTLI_DECODE ?
+         new binding.BrotliDecoder(mode) : new binding.BrotliEncoder(mode);
+       brotliInitParamsArray.fill(-1);
+       handle.init(brotliInitParamsArray, writeState, processCallback, undefined);
+       return handle;
+     case ZSTD_COMPRESS:
++      if (binding.ZstdCompress === undefined) {
++        const err = new Error('Zstd support is disabled in this Node.js build');
++        err.code = 'ERR_ZSTD_DISABLED';
++        throw err;
++      }
+       zstdInitCParamsArray.fill(-1);
+       handle = new binding.ZstdCompress();
+       handle.init(zstdInitCParamsArray, undefined, writeState, processCallback,
+                   undefined, false);
+       return handle;
+     case ZSTD_DECOMPRESS:
++      if (binding.ZstdDecompress === undefined) {
++        const err = new Error('Zstd support is disabled in this Node.js build');
++        err.code = 'ERR_ZSTD_DISABLED';
++        throw err;
++      }
+       zstdInitDParamsArray.fill(-1);
+       handle = new binding.ZstdDecompress();
+       handle.init(zstdInitDParamsArray, undefined, writeState, processCallback,
+diff --git a/node.gyp b/node.gyp
+index b60ea1f8..2d46c16a 100644
+--- a/node.gyp
++++ b/node.gyp
+@@ -47,6 +47,8 @@
+     'node_use_dtls%': 'false',
+     'node_use_sqlite%': 'true',
+     'node_use_wasi%': 'true',
++    'node_use_brotli%': 'true',
++    'node_use_zstd%': 'true',
+     'node_js2c_exclude_file%': '',
+     'node_use_ffi%': 'false',
+     'node_use_v8_platform%': 'true',
+diff --git a/node.gypi b/node.gypi
+index 559c6c90..ebfeb6e3 100644
+--- a/node.gypi
++++ b/node.gypi
+@@ -255,7 +255,7 @@
+         'dependencies': [ 'tools/v8_gypfiles/simdutf.gyp:simdutf' ],
+     }],
+ 
+-    [ 'node_shared_brotli=="false"', {
++    [ 'node_use_brotli=="true" and node_shared_brotli=="false"', {
+       'dependencies': [ 'deps/brotli/brotli.gyp:brotli' ],
+     }],
+ 
+@@ -267,7 +267,7 @@
+       'dependencies': [ 'deps/libffi/libffi.gyp:libffi' ],
+     }],
+ 
+-    [ 'node_shared_zstd=="false"', {
++    [ 'node_use_zstd=="true" and node_shared_zstd=="false"', {
+       'dependencies': [ 'deps/zstd/zstd.gyp:zstd' ],
+       'defines': [ 'NODE_BUNDLED_ZSTD' ],
+     }],
+@@ -470,6 +470,16 @@
+     }, {
+       'defines': [ 'HAVE_WASI=0' ]
+     }],
++    [ 'node_use_brotli=="true"', {
++      'defines': [ 'HAVE_BROTLI=1' ],
++    }, {
++      'defines': [ 'HAVE_BROTLI=0' ]
++    }],
++    [ 'node_use_zstd=="true"', {
++      'defines': [ 'HAVE_ZSTD=1' ],
++    }, {
++      'defines': [ 'HAVE_ZSTD=0' ]
++    }],
+     [ 'node_use_ffi=="true"', {
+       'defines': [ 'HAVE_FFI=1' ],
+     }, {
+diff --git a/src/node_metadata.cc b/src/node_metadata.cc
+index 7f9df60d..74fa463f 100644
+--- a/src/node_metadata.cc
++++ b/src/node_metadata.cc
+@@ -3,7 +3,9 @@
+ #include "ada.h"
+ #include "amaro_version.h"
+ #include "ares.h"
++#if HAVE_BROTLI
+ #include "brotli/encode.h"
++#endif  // HAVE_BROTLI
+ #include "llhttp.h"
+ #include "merve.h"
+ #include "nbytes.h"
+@@ -25,7 +27,9 @@
+ #include "uvwasi.h"
+ #endif  // HAVE_WASI
+ #include "v8.h"
++#if HAVE_ZSTD
+ #include "zstd.h"
++#endif  // HAVE_ZSTD
+ 
+ #ifdef NODE_BUNDLED_ZLIB
+ #include "zlib_version.h"
+@@ -133,12 +137,14 @@ Metadata::Versions::Versions() {
+       "."
+       NODE_STRINGIFY(LLHTTP_VERSION_PATCH);
+ 
++#if HAVE_BROTLI
+   brotli =
+     std::to_string(BrotliEncoderVersion() >> 24) +
+     "." +
+     std::to_string((BrotliEncoderVersion() & 0xFFF000) >> 12) +
+     "." +
+     std::to_string(BrotliEncoderVersion() & 0xFFF);
++#endif  // HAVE_BROTLI
+ #ifndef NODE_SHARED_BUILTIN_UNDICI_UNDICI_PATH
+   undici = UNDICI_VERSION;
+ #endif
+@@ -148,7 +154,9 @@ Metadata::Versions::Versions() {
+ #if HAVE_WASI
+   uvwasi = UVWASI_VERSION_STRING;
+ #endif  // HAVE_WASI
++#if HAVE_ZSTD
+   zstd = ZSTD_VERSION_STRING;
++#endif  // HAVE_ZSTD
+ 
+ #ifndef NODE_SHARED_BUILTIN_AMARO_DIST_INDEX_PATH
+ #if HAVE_AMARO
+diff --git a/src/node_metadata.h b/src/node_metadata.h
+index a41c90a2..1f7ab3d1 100644
+--- a/src/node_metadata.h
++++ b/src/node_metadata.h
+@@ -47,8 +47,6 @@ namespace node {
+   V(v8)                                                                        \
+   V(uv)                                                                        \
+   V(zlib)                                                                      \
+-  V(brotli)                                                                    \
+-  V(zstd)                                                                      \
+   V(ares)                                                                      \
+   V(modules)                                                                   \
+   V(nghttp2)                                                                   \
+@@ -93,6 +91,18 @@ namespace node {
+ #define NODE_VERSIONS_KEY_WASI(V)
+ #endif
+ 
++#if HAVE_BROTLI
++#define NODE_VERSIONS_KEY_BROTLI(V) V(brotli)
++#else
++#define NODE_VERSIONS_KEY_BROTLI(V)
++#endif
++
++#if HAVE_ZSTD
++#define NODE_VERSIONS_KEY_ZSTD(V) V(zstd)
++#else
++#define NODE_VERSIONS_KEY_ZSTD(V)
++#endif
++
+ #if HAVE_FFI
+ #define NODE_VERSIONS_KEY_LIBFFI(V) V(libffi)
+ #else
+@@ -111,6 +121,8 @@ namespace node {
+   NODE_VERSIONS_KEY_INTL(V)                                                    \
+   NODE_VERSIONS_KEY_SQLITE(V)                                                  \
+   NODE_VERSIONS_KEY_WASI(V)                                                    \
++  NODE_VERSIONS_KEY_BROTLI(V)                                                  \
++  NODE_VERSIONS_KEY_ZSTD(V)                                                    \
+   NODE_VERSIONS_KEY_LIBFFI(V)                                                  \
+   NODE_VERSIONS_KEY_LIEF(V)
+ 
+diff --git a/src/node_zlib.cc b/src/node_zlib.cc
+index c8770380..0d1ca25c 100644
+--- a/src/node_zlib.cc
++++ b/src/node_zlib.cc
+@@ -39,12 +39,16 @@
+ #include "v8-fast-api-calls.h"
+ #include "v8.h"
+ 
++#if HAVE_BROTLI
+ #include "brotli/decode.h"
+ #include "brotli/encode.h"
+ #include "brotli/shared_dictionary.h"
++#endif  // HAVE_BROTLI
+ #include "zlib.h"
++#if HAVE_ZSTD
+ #include "zstd.h"
+ #include "zstd_errors.h"
++#endif  // HAVE_ZSTD
+ 
+ #include <sys/types.h>
+ 
+@@ -108,6 +112,7 @@ inline const char* ZlibStrerror(int err) {
+   return "Z_UNKNOWN_ERROR";
+ }
+ 
++#if HAVE_ZSTD
+ #define ZSTD_ERROR_CODES(V)                                                    \
+   V(ZSTD_error_no_error)                                                       \
+   V(ZSTD_error_GENERIC)                                                        \
+@@ -145,6 +150,7 @@ inline const char* ZstdStrerror(int err) {
+ #undef V
+   return "ZSTD_error_GENERIC";
+ }
++#endif  // HAVE_ZSTD
+ 
+ enum node_zlib_mode {
+   NONE,
+@@ -181,6 +187,7 @@ struct CompressionError {
+   inline bool IsError() const { return code != nullptr; }
+ };
+ 
++#if HAVE_BROTLI
+ void RecordBrotliParam(std::vector<std::pair<int, uint32_t>>* params,
+                        int key,
+                        uint32_t value) {
+@@ -192,6 +199,7 @@ void RecordBrotliParam(std::vector<std::pair<int, uint32_t>>* params,
+   }
+   params->emplace_back(key, value);
+ }
++#endif  // HAVE_BROTLI
+ 
+ class ZlibContext final : public MemoryRetainer {
+  public:
+@@ -261,6 +269,7 @@ class ZlibContext final : public MemoryRetainer {
+   z_stream strm_;
+ };
+ 
++#if HAVE_BROTLI
+ // Brotli has different data types for compression and decompression streams,
+ // so some of the specifics are implemented in more specific subclasses
+ class BrotliContext : public MemoryRetainer {
+@@ -334,6 +343,9 @@ class BrotliDecoderContext final : public BrotliContext {
+   std::vector<std::pair<int, uint32_t>> params_;
+ };
+ 
++#endif  // HAVE_BROTLI
++
++#if HAVE_ZSTD
+ class ZstdContext : public MemoryRetainer {
+  public:
+   ZstdContext() = default;
+@@ -430,6 +442,8 @@ class ZstdDecompressContext final : public ZstdContext {
+   uint8_t possible_frame_types_ = 0;
+ };
+ 
++#endif  // HAVE_ZSTD
++
+ class CompressionStreamMemoryOwner {
+  public:
+   // Allocation functions provided to zlib itself. We store the real size of
+@@ -888,6 +902,7 @@ class ZlibStream final : public CompressionStream<ZlibContext> {
+   SET_SELF_SIZE(ZlibStream)
+ };
+ 
++#if HAVE_BROTLI
+ template <typename CompressionContext>
+ class BrotliCompressionStream final :
+   public CompressionStream<CompressionContext> {
+@@ -979,6 +994,9 @@ class BrotliCompressionStream final :
+ using BrotliEncoderStream = BrotliCompressionStream<BrotliEncoderContext>;
+ using BrotliDecoderStream = BrotliCompressionStream<BrotliDecoderContext>;
+ 
++#endif  // HAVE_BROTLI
++
++#if HAVE_ZSTD
+ template <typename CompressionContext>
+ class ZstdStream final : public CompressionStream<CompressionContext> {
+  public:
+@@ -1089,6 +1107,8 @@ class ZstdStream final : public CompressionStream<CompressionContext> {
+ using ZstdCompressStream = ZstdStream<ZstdCompressContext>;
+ using ZstdDecompressStream = ZstdStream<ZstdDecompressContext>;
+ 
++#endif  // HAVE_ZSTD
++
+ void ZlibContext::Close() {
+   {
+     Mutex::ScopedLock lock(mutex_);
+@@ -1499,6 +1519,7 @@ CompressionError ZlibContext::SetParams(int level, int strategy) {
+ }
+ 
+ 
++#if HAVE_BROTLI
+ void BrotliContext::SetBuffers(const char* in, uint32_t in_len,
+                                char* out, uint32_t out_len) {
+   next_in_ = reinterpret_cast<const uint8_t*>(in);
+@@ -1737,6 +1758,9 @@ CompressionError BrotliDecoderContext::GetErrorInfo() const {
+   }
+ }
+ 
++#endif  // HAVE_BROTLI
++
++#if HAVE_ZSTD
+ void ZstdContext::SetBuffers(const char* in,
+                              uint32_t in_len,
+                              char* out,
+@@ -2077,6 +2101,8 @@ CompressionError ZstdDecompressContext::GetErrorInfo() const {
+   return {};
+ }
+ 
++#endif  // HAVE_ZSTD
++
+ template <typename Stream>
+ struct MakeClass {
+   static void Make(Environment* env, Local<Object> target, const char* name) {
+@@ -2187,10 +2213,14 @@ void Initialize(Local<Object> target,
+   Environment* env = Environment::GetCurrent(context);
+ 
+   MakeClass<ZlibStream>::Make(env, target, "Zlib");
++#if HAVE_BROTLI
+   MakeClass<BrotliEncoderStream>::Make(env, target, "BrotliEncoder");
+   MakeClass<BrotliDecoderStream>::Make(env, target, "BrotliDecoder");
++#endif  // HAVE_BROTLI
++#if HAVE_ZSTD
+   MakeClass<ZstdCompressStream>::Make(env, target, "ZstdCompress");
+   MakeClass<ZstdDecompressStream>::Make(env, target, "ZstdDecompress");
++#endif  // HAVE_ZSTD
+ 
+   SetFastMethodNoSideEffect(context, target, "crc32", CRC32, &fast_crc32_);
+   SetFastMethodNoSideEffect(context, target, "crc32c", CRC32C, &fast_crc32c_);
+@@ -2201,10 +2231,14 @@ void Initialize(Local<Object> target,
+ 
+ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
+   MakeClass<ZlibStream>::Make(registry);
++#if HAVE_BROTLI
+   MakeClass<BrotliEncoderStream>::Make(registry);
+   MakeClass<BrotliDecoderStream>::Make(registry);
++#endif  // HAVE_BROTLI
++#if HAVE_ZSTD
+   MakeClass<ZstdCompressStream>::Make(registry);
+   MakeClass<ZstdDecompressStream>::Make(registry);
++#endif  // HAVE_ZSTD
+   registry->Register(CRC32);
+   registry->Register(fast_crc32_);
+   registry->Register(CRC32C);
+@@ -2268,6 +2302,7 @@ void DefineZlibConstants(Local<Object> target) {
+   NODE_DEFINE_CONSTANT(target, Z_MAX_LEVEL);
+   NODE_DEFINE_CONSTANT(target, Z_DEFAULT_LEVEL);
+ 
++#if HAVE_BROTLI
+   // Brotli constants
+   NODE_DEFINE_CONSTANT(target, BROTLI_OPERATION_PROCESS);
+   NODE_DEFINE_CONSTANT(target, BROTLI_OPERATION_FLUSH);
+@@ -2307,6 +2342,9 @@ void DefineZlibConstants(Local<Object> target) {
+   BROTLI_DECODER_ERROR_CODES_LIST(V, )
+ #undef V
+ 
++#endif  // HAVE_BROTLI
++
++#if HAVE_ZSTD
+   // Zstd constants
+   NODE_DEFINE_CONSTANT(target, ZSTD_e_continue);
+   NODE_DEFINE_CONSTANT(target, ZSTD_e_flush);
+@@ -2370,6 +2408,7 @@ void DefineZlibConstants(Local<Object> target) {
+   NODE_DEFINE_CONSTANT(target, ZSTD_error_dstBuffer_null);
+   NODE_DEFINE_CONSTANT(target, ZSTD_error_noForwardProgress_destFull);
+   NODE_DEFINE_CONSTANT(target, ZSTD_error_noForwardProgress_inputEmpty);
++#endif  // HAVE_ZSTD
+ }
+ 
+ }  // namespace node

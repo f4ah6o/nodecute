@@ -15,8 +15,8 @@ pub(all) enum DepKind {
 ///|
 /// Physical elimination support level for a capability against pinned upstream.
 /// Why not a boolean removable flag: upstream flags like --without-sqlite remove
-/// C++ and deps/sqlite while still embedding lib/sqlite.js via js2c, which must
-/// not be conflated with full physical elimination.
+/// C++ and deps/sqlite while still embedding lib/sqlite.js via js2c unless
+/// 0002-js2c-exclude-file.patch is also applied.
 #derive(Eq, Debug)
 pub(all) enum RemovalStatus {
   MandatoryBootstrap
@@ -43,6 +43,7 @@ pub(all) struct Capability {
   native_deps : Array[String]
   cpp_bindings : Array[String]
   js_modules : Array[String]
+  js2c_excludes : Array[String]
   deps : Array[DepEdge]
 }
 
@@ -111,6 +112,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/v8", "deps/uv", "deps/ada", "deps/simdjson", "deps/merve", "deps/nbytes"],
         cpp_bindings: ["builtins", "buffer", "contextify", "errors", "modules", "module_wrap", "timers", "url", "uv", "v8"],
         js_modules: ["internal/bootstrap/node", "internal/bootstrap/realm", "buffer", "events", "stream", "timers", "url", "module", "path", "util"],
+        js2c_excludes: [],
         deps: [],
       },
       {
@@ -121,6 +123,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/uv"],
         cpp_bindings: ["fs", "fs_dir", "fs_event_wrap"],
         js_modules: ["fs", "fs/promises"],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -131,6 +134,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/uv"],
         cpp_bindings: ["tcp_wrap", "pipe_wrap", "udp_wrap", "stream_wrap"],
         js_modules: ["net", "dgram"],
+        js2c_excludes: [],
         deps: [req("core"), req("dns")],
       },
       {
@@ -141,6 +145,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/cares"],
         cpp_bindings: ["cares_wrap"],
         js_modules: ["dns", "dns/promises"],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -151,6 +156,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/llhttp"],
         cpp_bindings: ["http_parser"],
         js_modules: ["http", "_http_client", "_http_server", "_http_agent", "_http_common", "_http_incoming", "_http_outgoing"],
+        js2c_excludes: [],
         deps: [req("core"), req("networking")],
       },
       {
@@ -161,6 +167,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/nghttp2"],
         cpp_bindings: ["http2"],
         js_modules: ["http2", "internal/http2/core", "internal/http2/compat", "internal/http2/util"],
+        js2c_excludes: [],
         deps: [req("core"), req("networking"), req("http")],
       },
       {
@@ -170,7 +177,21 @@ pub fn v26_15_0_registry() -> Registry {
         removal: UpstreamNativeOnly("--without-ssl"),
         native_deps: ["deps/openssl", "deps/ncrypto"],
         cpp_bindings: ["crypto"],
-        js_modules: ["crypto"],
+        js_modules: ["crypto", "crypto/promises"],
+        js2c_excludes: [
+          "lib/_tls_common.js",
+          "lib/_tls_wrap.js",
+          "lib/crypto.js",
+          "lib/crypto/promises.js",
+          "lib/http2.js",
+          "lib/https.js",
+          "lib/internal/crypto/",
+          "lib/internal/debugger/",
+          "lib/internal/http2/compat.js",
+          "lib/internal/http2/core.js",
+          "lib/internal/tls/",
+          "lib/tls.js",
+        ],
         deps: [req("core")],
       },
       {
@@ -181,17 +202,47 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/openssl"],
         cpp_bindings: ["tls_wrap"],
         js_modules: ["tls", "https", "_tls_common", "_tls_wrap"],
+        js2c_excludes: [
+          "lib/_tls_common.js",
+          "lib/_tls_wrap.js",
+          "lib/https.js",
+          "lib/internal/tls/",
+          "lib/tls.js",
+        ],
         deps: [req("core"), req("networking"), req("crypto"), req("http")],
       },
       {
         id: "compression",
-        summary: "zlib, Brotli, and Zstd streams",
+        summary: "Core zlib (gzip/deflate/inflate) compression streams",
         mandatory: false,
         removal: Unverified,
-        native_deps: ["deps/zlib", "deps/brotli", "deps/zstd"],
+        native_deps: ["deps/zlib"],
         cpp_bindings: ["zlib"],
         js_modules: ["zlib", "zlib/iter"],
+        js2c_excludes: [],
         deps: [req("core")],
+      },
+      {
+        id: "brotli",
+        summary: "Brotli compression codec inside node:zlib (deps/brotli)",
+        mandatory: false,
+        removal: PatchFull("--without-brotli", "patches/v26.15.0/0003-without-zstd-brotli.patch"),
+        native_deps: ["deps/brotli"],
+        cpp_bindings: ["zlib:brotli"],
+        js_modules: [],
+        js2c_excludes: [],
+        deps: [req("core"), req("compression")],
+      },
+      {
+        id: "zstd",
+        summary: "Zstd compression codec inside node:zlib (deps/zstd)",
+        mandatory: false,
+        removal: PatchFull("--without-zstd", "patches/v26.15.0/0003-without-zstd-brotli.patch"),
+        native_deps: ["deps/zstd"],
+        cpp_bindings: ["zlib:zstd"],
+        js_modules: [],
+        js2c_excludes: [],
+        deps: [req("core"), req("compression")],
       },
       {
         id: "workers",
@@ -201,6 +252,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/uv"],
         cpp_bindings: ["worker", "messaging"],
         js_modules: ["worker_threads"],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -211,6 +263,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/uv"],
         cpp_bindings: ["process_wrap", "spawn_sync"],
         js_modules: ["child_process"],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -221,6 +274,18 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/inspector_protocol"],
         cpp_bindings: ["inspector", "profiler"],
         js_modules: ["inspector", "inspector/promises"],
+        js2c_excludes: [
+          "lib/inspector.js",
+          "lib/inspector/promises.js",
+          "lib/internal/inspector/network.js",
+          "lib/internal/inspector/network_http.js",
+          "lib/internal/inspector/network_http2.js",
+          "lib/internal/inspector/network_resources.js",
+          "lib/internal/inspector/network_undici.js",
+          "lib/internal/inspector/webstorage.js",
+          "lib/internal/inspector_async_hook.js",
+          "lib/internal/inspector_network_tracking.js",
+        ],
         deps: [req("core"), req("crypto"), cond("http2")],
       },
       {
@@ -231,6 +296,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/icu-small"],
         cpp_bindings: ["icu"],
         js_modules: [],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -241,6 +307,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/sqlite"],
         cpp_bindings: ["sqlite", "webstorage"],
         js_modules: ["sqlite"],
+        js2c_excludes: ["lib/internal/inspector/webstorage.js", "lib/sqlite.js"],
         deps: [req("core")],
       },
       {
@@ -251,6 +318,11 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/libffi"],
         cpp_bindings: ["ffi"],
         js_modules: ["ffi"],
+        js2c_excludes: [
+          "lib/ffi.js",
+          "lib/internal/ffi-shared-buffer.js",
+          "lib/internal/ffi/fast-api.js",
+        ],
         deps: [req("core")],
       },
       {
@@ -261,6 +333,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/amaro"],
         cpp_bindings: [],
         js_modules: [],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -271,6 +344,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/postject", "deps/LIEF"],
         cpp_bindings: ["sea"],
         js_modules: ["sea"],
+        js2c_excludes: [],
         deps: [req("core"), req("lief")],
       },
       {
@@ -281,6 +355,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/LIEF"],
         cpp_bindings: [],
         js_modules: [],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -291,6 +366,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/npm"],
         cpp_bindings: [],
         js_modules: [],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -301,6 +377,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: [],
         cpp_bindings: ["mksnapshot"],
         js_modules: [],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -311,6 +388,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: [],
         cpp_bindings: [],
         js_modules: [],
+        js2c_excludes: [],
         deps: [req("core")],
       },
       {
@@ -321,6 +399,7 @@ pub fn v26_15_0_registry() -> Registry {
         native_deps: ["deps/uvwasi"],
         cpp_bindings: ["wasi"],
         js_modules: ["wasi"],
+        js2c_excludes: ["lib/wasi.js"],
         deps: [req("core")],
       },
     ],
