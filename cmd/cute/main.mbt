@@ -8,7 +8,7 @@ fn print_usage() -> Unit {
   println("  cute plan <profile>          Emit machine-readable JSON Build Plan / Lockfile")
   println("  cute plan-toml <toml-text>   Parse cute.toml text and emit JSON Build Plan")
   println("")
-  println("Built-in profiles: upstream-full, upstream-minimal, cute-minimal, cute-p1-minimal, cute-p1-libnode, cute-desktop, cute-cli")
+  println("Built-in profiles: upstream-full, upstream-minimal, cute-minimal, cute-p1-minimal, cute-p1-libnode, cute-desktop, cute-emoon, cute-cli")
 }
 
 ///|
@@ -29,7 +29,7 @@ fn cmd_inspect(profile_name : String) -> Unit {
       match @resolver.resolve(reg, prof) {
         Err(e) => println("Resolve error: " + e.message())
         Ok(res) => {
-          let mode = if res.shared { "libnode" } else { "executable" }
+          let mode = if res.static_lib { "libnode-static" } else if res.shared { "libnode" } else { "executable" }
           println("Profile: " + res.profile_name + " (" + res.target + ", " + mode + ")")
           println("Upstream: " + res.upstream_tag + " (" + res.upstream_commit + ")")
           println("Included (" + res.included.length().to_string() + "): " + res.included.join(", "))

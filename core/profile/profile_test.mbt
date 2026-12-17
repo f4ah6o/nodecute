@@ -65,3 +65,52 @@ test "parse_toml rejects invalid sections, keys, and conflicting build modes" {
     #|version = "v26.15.0"
   assert_true(@profile.parse_toml(missing_commit, "x") is Err(MissingField("upstream.commit")))
 }
+
+///|
+/// Verify libnode-static mode and small-icu intl option parse and validate conflicts.
+test "parse_toml supports libnode-static and build.intl" {
+  let toml =
+    #|[profile]
+    #|name = "cute-emoon"
+    #|[upstream]
+    #|version = "v26.15.0"
+    #|commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    #|[capabilities]
+    #|include = ["core", "filesystem", "http", "tls", "intl"]
+    #|exclude = ["wasi", "sqlite", "brotli", "zstd"]
+    #|[build]
+    #|mode = "libnode-static"
+    #|intl = "small-icu"
+    #|lto = false
+    #|strip = true
+    #|js2c_prune = true
+  match @profile.parse_toml(toml, "fallback") {
+    Ok(p) => {
+      assert_eq(p.mode, "libnode-static")
+      assert_false(p.shared)
+      assert_true(p.static_lib)
+      assert_eq(p.intl_mode, "small-icu")
+    }
+    Err(e) => fail("unexpected parse error: " + e.message())
+  }
+
+  let bad_static =
+    #|[upstream]
+    #|version = "v26.15.0"
+    #|commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    #|[build]
+    #|mode = "libnode-static"
+    #|shared = true
+  assert_true(@profile.parse_toml(bad_static, "x") is Err(ConflictingBuildOptions(_)))
+
+  let bad_intl =
+    #|[upstream]
+    #|version = "v26.15.0"
+    #|commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    #|[capabilities]
+    #|exclude = ["intl"]
+    #|[build]
+    #|mode = "libnode-static"
+    #|intl = "small-icu"
+  assert_true(@profile.parse_toml(bad_intl, "x") is Err(ConflictingBuildOptions(_)))
+}

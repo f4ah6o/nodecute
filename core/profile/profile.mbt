@@ -11,6 +11,8 @@ pub(all) struct CuteProfile {
   exclude_caps : Array[String]
   mode : String
   shared : Bool
+  static_lib : Bool
+  intl_mode : String
   lto : Bool
   strip : Bool
   apply_js2c_excludes : Bool
@@ -252,6 +254,7 @@ pub fn parse_toml(
   let mut exclude_caps : Array[String] = []
   let mut mode_opt : String? = None
   let mut shared_opt : Bool? = None
+  let mut intl_mode = ""
   let mut lto = false
   let mut strip = true
   let mut apply_js2c_excludes = true
@@ -347,9 +350,29 @@ pub fn parse_toml(
         match parse_quoted_string(val) {
           Some("executable") => mode_opt = Some("executable")
           Some("libnode") => mode_opt = Some("libnode")
+          Some("libnode-static") => mode_opt = Some("libnode-static")
           _ =>
             return Err(
-              InvalidValue(line_num, key, "expected \"executable\" or \"libnode\""),
+              InvalidValue(
+                line_num,
+                key,
+                "expected \"executable\", \"libnode\", or \"libnode-static\"",
+              ),
+            )
+        }
+      ("build", "intl") =>
+        match parse_quoted_string(val) {
+          Some("small-icu") => intl_mode = "small-icu"
+          Some("full-icu") => intl_mode = "full-icu"
+          Some("system-icu") => intl_mode = "system-icu"
+          Some("none") => intl_mode = "none"
+          _ =>
+            return Err(
+              InvalidValue(
+                line_num,
+                key,
+                "expected \"small-icu\", \"full-icu\", \"system-icu\", or \"none\"",
+              ),
             )
         }
       ("build", "shared") =>
@@ -383,20 +406,33 @@ pub fn parse_toml(
     return Err(MissingField("upstream.commit"))
   }
 
-  let (mode, shared) = match (mode_opt, shared_opt) {
+  let (mode, shared, static_lib) = match (mode_opt, shared_opt) {
     (Some("libnode"), Some(false)) =>
       return Err(
         ConflictingBuildOptions("mode = \"libnode\" conflicts with shared = false"),
+      )
+    (Some("libnode-static"), Some(true)) =>
+      return Err(
+        ConflictingBuildOptions("mode = \"libnode-static\" conflicts with shared = true"),
       )
     (Some("executable"), Some(true)) =>
       return Err(
         ConflictingBuildOptions("mode = \"executable\" conflicts with shared = true"),
       )
-    (Some("libnode"), _) => ("libnode", true)
-    (Some("executable"), _) => ("executable", false)
-    (None, Some(true)) => ("libnode", true)
-    (None, _) => ("executable", false)
+    (Some("libnode"), _) => ("libnode", true, false)
+    (Some("libnode-static"), _) => ("libnode-static", false, true)
+    (Some("executable"), _) => ("executable", false, false)
+    (None, Some(true)) => ("libnode", true, false)
+    (None, _) => ("executable", false, false)
     (Some(other), _) => return Err(ConflictingBuildOptions("invalid mode: " + other))
+  }
+
+  if intl_mode != "" && intl_mode != "none" && exclude_caps.contains("intl") {
+    return Err(
+      ConflictingBuildOptions(
+        "build.intl = \"" + intl_mode + "\" conflicts with excluding capability \"intl\"",
+      ),
+    )
   }
 
   Ok({
@@ -409,6 +445,8 @@ pub fn parse_toml(
     exclude_caps,
     mode,
     shared,
+    static_lib,
+    intl_mode,
     lto,
     strip,
     apply_js2c_excludes,
@@ -427,6 +465,8 @@ pub fn CuteProfile::to_spec(self : CuteProfile) -> @resolver.ProfileSpec {
     include_caps: self.include_caps,
     exclude_caps: self.exclude_caps,
     shared: self.shared,
+    static_lib: self.static_lib,
+    intl_mode: self.intl_mode,
     lto: self.lto,
     strip: self.strip,
     target: self.target_triple(),
