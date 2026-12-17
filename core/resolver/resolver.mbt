@@ -5,6 +5,8 @@ pub(all) struct ProfileSpec {
   include_caps : Array[String]
   exclude_caps : Array[String]
   shared : Bool
+  static_lib : Bool
+  intl_mode : String
   lto : Bool
   strip : Bool
   target : String
@@ -21,6 +23,8 @@ pub(all) struct ResolvedPlan {
   included : Array[String]
   excluded : Array[String]
   shared : Bool
+  static_lib : Bool
+  intl_mode : String
   lto : Bool
   strip : Bool
   apply_js2c_excludes : Bool
@@ -117,6 +121,8 @@ pub fn resolve(
     included,
     excluded: sorted_excludes,
     shared: profile.shared,
+    static_lib: profile.static_lib,
+    intl_mode: profile.intl_mode,
     lto: profile.lto,
     strip: profile.strip,
     apply_js2c_excludes: profile.apply_js2c_excludes,

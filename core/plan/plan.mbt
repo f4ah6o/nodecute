@@ -73,8 +73,17 @@ pub fn build_plan(
     push_unique(patches, patch_0001_wasi)
   }
 
-  if resolved.shared {
+  if resolved.static_lib {
+    push_unique(flags, "--enable-static")
+  } else if resolved.shared {
     push_unique(flags, "--shared")
+  }
+  if resolved.intl_mode != "" && !resolved.excluded.contains("intl") {
+    if resolved.intl_mode == "none" {
+      push_unique(flags, "--without-intl")
+    } else {
+      push_unique(flags, "--with-intl=" + resolved.intl_mode)
+    }
   }
   if resolved.lto {
     push_unique(flags, "--enable-lto")
@@ -82,7 +91,13 @@ pub fn build_plan(
   flags.sort_by(fn(a, b) { a.lexical_compare(b) })
   patches.sort_by(fn(a, b) { a.lexical_compare(b) })
   js2c_excludes.sort_by(fn(a, b) { a.lexical_compare(b) })
-  let build_mode = if resolved.shared { "libnode" } else { "executable" }
+  let build_mode = if resolved.static_lib {
+    "libnode-static"
+  } else if resolved.shared {
+    "libnode"
+  } else {
+    "executable"
+  }
   {
     lockfile_version: 1,
     profile_name: resolved.profile_name,
@@ -173,6 +188,8 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         include_caps: [],
         exclude_caps: [],
         shared: false,
+        static_lib: false,
+        intl_mode: "",
         lto: false,
         strip: false,
         target: "linux-amd64",
@@ -187,6 +204,8 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "lief", "sea", "npm", "snapshot", "code_cache",
         ],
         shared: false,
+        static_lib: false,
+        intl_mode: "",
         lto: false,
         strip: true,
         target: "linux-amd64",
@@ -201,6 +220,8 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "lief", "sea", "npm", "snapshot", "code_cache", "wasi",
         ],
         shared: false,
+        static_lib: false,
+        intl_mode: "",
         lto: false,
         strip: true,
         target: "linux-amd64",
@@ -216,6 +237,8 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "zstd",
         ],
         shared: false,
+        static_lib: false,
+        intl_mode: "",
         lto: false,
         strip: true,
         target: "linux-amd64",
@@ -231,6 +254,8 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "zstd",
         ],
         shared: true,
+        static_lib: false,
+        intl_mode: "",
         lto: false,
         strip: true,
         target: "linux-amd64",
@@ -245,6 +270,8 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "brotli", "zstd",
         ],
         shared: true,
+        static_lib: false,
+        intl_mode: "",
         lto: true,
         strip: true,
         target: "linux-amd64",
@@ -258,7 +285,28 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "inspector", "ffi", "lief", "sea", "npm", "wasi", "brotli", "zstd",
         ],
         shared: false,
+        static_lib: false,
+        intl_mode: "",
         lto: true,
+        strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: true,
+      })
+    "cute-emoon" =>
+      Some({
+        name: "cute-emoon",
+        include_caps: [
+          "core", "filesystem", "networking", "dns", "http", "http2", "crypto",
+          "tls", "compression", "subprocess", "workers", "intl",
+        ],
+        exclude_caps: [
+          "inspector", "sqlite", "ffi", "amaro", "lief", "sea", "npm",
+          "snapshot", "code_cache", "wasi", "brotli", "zstd",
+        ],
+        shared: false,
+        static_lib: true,
+        intl_mode: "small-icu",
+        lto: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,

@@ -73,3 +73,39 @@ test "plan_from_toml emits deterministic libnode lockfile and verifies upstream 
     #|commit = "deadbeef"
   assert_true(@plan.plan_from_toml(reg, bad_pin, "bad") is Err(_))
 }
+
+///|
+/// Verify cute-emoon built-in profile emits --enable-static, --with-intl=small-icu,
+/// full P1 patch stack, and js2c_excludes while retaining all desktop runtime capabilities.
+test "cute-emoon emits libnode-static plan with P1 patches and small-icu" {
+  let reg = @capability.v26_15_0_registry()
+  let prof = @plan.builtin_profile("cute-emoon").unwrap()
+  let res = @resolver.resolve(reg, prof).unwrap()
+  let plan = @plan.build_plan(reg, res)
+  assert_eq(plan.build_mode, "libnode-static")
+  assert_true(plan.configure_flags.contains("--enable-static"))
+  assert_false(plan.configure_flags.contains("--shared"))
+  assert_true(plan.configure_flags.contains("--with-intl=small-icu"))
+  assert_true(plan.configure_flags.contains("--without-wasi"))
+  assert_true(plan.configure_flags.contains("--without-brotli"))
+  assert_true(plan.configure_flags.contains("--without-zstd"))
+  assert_true(plan.configure_flags.contains("--without-sqlite"))
+  assert_true(plan.configure_flags.contains("--without-lief"))
+  assert_true(plan.configure_flags.contains("--without-amaro"))
+  assert_true(plan.configure_flags.contains("--without-node-code-cache"))
+  assert_true(plan.configure_flags.contains("--without-node-snapshot"))
+  assert_eq(plan.patches, [
+    "patches/v26.15.0/0001-without-wasi.patch",
+    "patches/v26.15.0/0002-js2c-exclude-file.patch",
+    "patches/v26.15.0/0003-without-zstd-brotli.patch",
+  ])
+  assert_true(plan.js2c_excludes.contains("lib/wasi.js"))
+  assert_true(plan.js2c_excludes.contains("lib/sqlite.js"))
+  assert_true(plan.js2c_excludes.contains("lib/inspector.js"))
+  assert_false(plan.js2c_excludes.contains("lib/crypto.js"))
+  assert_true(plan.included_capabilities.contains("crypto"))
+  assert_true(plan.included_capabilities.contains("tls"))
+  assert_true(plan.included_capabilities.contains("compression"))
+  assert_true(plan.included_capabilities.contains("workers"))
+  assert_true(plan.included_capabilities.contains("subprocess"))
+}
