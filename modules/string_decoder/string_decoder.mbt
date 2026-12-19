@@ -1,8 +1,8 @@
 ///|
 /// Pure MoonBit implementation of Node.js `node:string_decoder`.
 /// Implements stateful streaming multi-byte boundary decoding for UTF-8,
-/// UTF-16LE (including surrogate pairs), Base64, Base64URL, Latin1, ASCII,
-/// and Hex without external C++ bindings.
+/// UTF-16LE, Base64, Base64URL, Latin1, ASCII, and Hex without external
+/// C++ bindings.
 
 fn ascii_lower(s : String) -> String {
   let buf = StringBuilder()
@@ -238,8 +238,11 @@ fn decode_utf8(
 }
 
 ///|
-/// Decode UTF-16LE byte stream, buffering trailing odd bytes and split high
-/// surrogates across chunk boundaries (matching Node.js utf16Text/utf16End).
+/// Decode UTF-16LE byte stream on 2-byte code-unit boundaries, buffering only
+/// a trailing odd byte across chunks (matching Node.js src/string_decoder.cc).
+/// Why not buffer lone high surrogates here: Node.js v26.15.0 StringDecoder
+/// decodes UCS-2/UTF-16LE strictly per 2-byte code unit and emits high
+/// surrogates immediately when a 2-byte pair completes.
 fn decode_utf16le(
   data : Array[Byte],
   is_end : Bool,
@@ -256,30 +259,8 @@ fn decode_utf16le(
       break
     }
     let cu = data[i].to_int() | (data[i + 1].to_int() << 8)
-    if cu >= 0xD800 && cu <= 0xDBFF {
-      if i + 3 >= len {
-        if !is_end {
-          push_slice(pending, data, i)
-          break
-        } else {
-          buf.write_char(Int::unsafe_to_char(cu))
-          i += 2
-        }
-      } else {
-        let cu2 = data[i + 2].to_int() | (data[i + 3].to_int() << 8)
-        if cu2 >= 0xDC00 && cu2 <= 0xDFFF {
-          let cp = 0x10000 + ((cu - 0xD800) << 10) + (cu2 - 0xDC00)
-          buf.write_char(Int::unsafe_to_char(cp))
-          i += 4
-        } else {
-          buf.write_char(Int::unsafe_to_char(cu))
-          i += 2
-        }
-      }
-    } else {
-      buf.write_char(Int::unsafe_to_char(cu))
-      i += 2
-    }
+    buf.write_char(Int::unsafe_to_char(cu))
+    i += 2
   }
   (buf.to_string(), pending)
 }

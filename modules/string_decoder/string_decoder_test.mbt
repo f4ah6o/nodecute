@@ -37,17 +37,23 @@ test "string_decoder utf8 handles split multibyte sequences and invalid bytes" {
 }
 
 ///|
-/// Verify UTF-16LE streaming buffers odd trailing bytes and split surrogate pairs.
-test "string_decoder utf16le handles odd bytes and split surrogate pairs" {
+/// Verify UTF-16LE streaming buffers odd trailing bytes and emits 2-byte
+/// code units immediately, matching Node.js v26.15.0 StringDecoder.
+test "string_decoder utf16le handles odd bytes and 2-byte code units" {
   let dec = @string_decoder.StringDecoder::new("utf16le")
   // 'A' = 0x41 0x00 split across chunks
   assert_eq(dec.write([b'\x41']), "")
   assert_eq(dec.write([b'\x00']), "A")
 
+  // '日' (U+65E5) = E5 65 split across chunks
+  assert_eq(dec.write([b'\xE5']), "")
+  assert_eq(dec.write([b'\x65']), "日")
+
   // '😀' (U+1F600) = D83D DE00 in UTF-16LE: 3D D8 00 DE
-  assert_eq(dec.write([b'\x3D', b'\xD8']), "")
-  assert_eq(dec.write([b'\x00']), "")
-  assert_eq(dec.write([b'\xDE']), "😀")
+  let hi = dec.write([b'\x3D', b'\xD8'])
+  let lo = dec.write([b'\x00', b'\xDE'])
+  assert_eq(hi + lo, "😀")
+
   // Trailing single byte is truncated on end() matching Node.js
   assert_eq(dec.end([b'\x61']), "")
 }
