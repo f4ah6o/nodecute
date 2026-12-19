@@ -9,6 +9,7 @@ pub(all) struct CuteProfile {
   target_arch : String
   include_caps : Array[String]
   exclude_caps : Array[String]
+  replace_modules : Array[String]
   mode : String
   shared : Bool
   static_lib : Bool
@@ -252,6 +253,7 @@ pub fn parse_toml(
   let mut target_arch = "amd64"
   let mut include_caps : Array[String] = []
   let mut exclude_caps : Array[String] = []
+  let mut replace_modules : Array[String] = []
   let mut mode_opt : String? = None
   let mut shared_opt : Bool? = None
   let mut intl_mode = ""
@@ -279,7 +281,7 @@ pub fn parse_toml(
       }
       let sec = sec_buf.to_string().trim().to_owned()
       match sec {
-        "profile" | "upstream" | "target" | "capabilities" | "build" =>
+        "profile" | "upstream" | "target" | "capabilities" | "modules" | "build" =>
           section = sec
         _ => return Err(UnknownSection(line_num, sec))
       }
@@ -344,6 +346,11 @@ pub fn parse_toml(
       ("capabilities", "exclude") =>
         match parse_string_array(val) {
           Ok(arr) => exclude_caps = arr
+          Err(msg) => return Err(InvalidValue(line_num, key, msg))
+        }
+      ("modules", "replace") =>
+        match parse_string_array(val) {
+          Ok(arr) => replace_modules = arr
           Err(msg) => return Err(InvalidValue(line_num, key, msg))
         }
       ("build", "mode") =>
@@ -443,6 +450,7 @@ pub fn parse_toml(
     target_arch,
     include_caps,
     exclude_caps,
+    replace_modules,
     mode,
     shared,
     static_lib,
@@ -464,6 +472,7 @@ pub fn CuteProfile::to_spec(self : CuteProfile) -> @resolver.ProfileSpec {
     name: self.name,
     include_caps: self.include_caps,
     exclude_caps: self.exclude_caps,
+    replace_modules: self.replace_modules,
     shared: self.shared,
     static_lib: self.static_lib,
     intl_mode: self.intl_mode,

@@ -9,6 +9,7 @@ test "build_plan lowers P0 and P1 profiles with ordered patches and js2c_exclude
   let um_plan = @plan.build_plan(reg, um_res)
   assert_eq(um_plan.patches, [])
   assert_eq(um_plan.js2c_excludes, [])
+  assert_eq(um_plan.moonbit_replacements, [])
   assert_true(um_plan.configure_flags.contains("--without-ssl"))
   assert_false(um_plan.configure_flags.contains("--without-wasi"))
 
@@ -108,4 +109,30 @@ test "cute-emoon emits libnode-static plan with P1 patches and small-icu" {
   assert_true(plan.included_capabilities.contains("compression"))
   assert_true(plan.included_capabilities.contains("workers"))
   assert_true(plan.included_capabilities.contains("subprocess"))
+}
+
+///|
+/// Verify cute-moonbit-libnode emits 0004-js2c-override-file.patch and
+/// per-module MoonBit replacements in the JSON lockfile.
+test "cute-moonbit-libnode lowers per-module MoonBit replacements with 0004 patch" {
+  let reg = @capability.v26_15_0_registry()
+  let prof = @plan.builtin_profile("cute-moonbit-libnode").unwrap()
+  let res = @resolver.resolve(reg, prof).unwrap()
+  let plan = @plan.build_plan(reg, res)
+  assert_eq(plan.build_mode, "libnode-static")
+  assert_eq(plan.patches, [
+    "patches/v26.15.0/0001-without-wasi.patch",
+    "patches/v26.15.0/0002-js2c-exclude-file.patch",
+    "patches/v26.15.0/0003-without-zstd-brotli.patch",
+    "patches/v26.15.0/0004-js2c-override-file.patch",
+  ])
+  assert_eq(plan.moonbit_replacements.length(), 3)
+  assert_eq(plan.moonbit_replacements[0].module_id, "path")
+  assert_eq(plan.moonbit_replacements[0].upstream_path, "lib/path.js")
+  assert_eq(plan.moonbit_replacements[1].module_id, "punycode")
+  assert_eq(plan.moonbit_replacements[2].module_id, "querystring")
+  let json_out = plan.to_json_string()
+  assert_true(json_out.contains("\"moonbit_replacements\""))
+  assert_true(json_out.contains("\"modules/punycode\""))
+  assert_true(json_out.contains("\"dist/modules/querystring.js\""))
 }

@@ -2,14 +2,42 @@
 
 > **Cut Node.js. Keep it cute.**
 
-A customizable, lightweight Node.js runtime builder. Bundlers tree-shake your application; `nodecute` tree-shakes Node.js itself — targeting upstream Node.js with minimal patches, dependency-aware resolution, and verified physical elimination.
+A customizable, lightweight Node.js runtime builder. Bundlers tree-shake your application; `nodecute` tree-shakes Node.js itself — targeting upstream Node.js with minimal patches, dependency-aware resolution, verified physical elimination, and **per-module MoonBit replacement** inside `libnode`.
 
-## Current Status: Phase P1 Complete (`linux-amd64`, Executable + `libnode.so.147`)
+## Current Status: Phase P1 Complete + Per-Module MoonBit `libnode` Replacement (`linux-amd64`, Executable + `libnode`)
 
 - **Pinned upstream**: Node.js **`v26.15.0`** ('Lithium', Active LTS) — commit `d818f1a89471e73fe9d139b743784b7a9d24224c` ([release notes](https://nodejs.org/en/blog/release/v26.15.0))
 - **Verified CI Runs**:
   - P0 baseline: [`P0 PoC Benchmark & Physical Elimination` #49806964265](https://github.com/f4ah6o/nodecute/actions/runs/49806964265)
   - P1 executable + `libnode`: [`P1 Benchmark & libnode Verification` #49906732379](https://github.com/f4ah6o/nodecute/actions/runs/49906732379) & [`#49927253604`](https://github.com/f4ah6o/nodecute/actions/runs/49927253604) (`Ubuntu 26.04.1 LTS`, `g++ 15.2.0`, `GNU ld 2.46`, `ninja 1.13.2`)
+
+### Per-Module MoonBit Replacement in `libnode`
+
+`nodecute` supports selectively replacing upstream Node.js built-in modules inside `libnode` (`libnode.a` / `libnode.so.147` / `node`) on a per-module basis with Pure MoonBit implementations compiled via `moon build --target js --release` and embedded via `js2c` (`patches/v26.15.0/0004-js2c-override-file.patch`):
+
+| Module ID | Upstream `libnode` Path | MoonBit Package | Verification |
+| --- | --- | --- | --- |
+| `punycode` | `lib/punycode.js` | `modules/punycode` | Unit tests (`native` + `js`) & differential vs `node:punycode` |
+| `querystring` | `lib/querystring.js` | `modules/querystring` | Unit tests (`native` + `js`) & differential vs `node:querystring` |
+| `path` | `lib/path.js` | `modules/path` | Unit tests (`native` + `js`) & differential vs `node:path` |
+
+Declare replacements in any `cute.toml` profile (see [`profiles/cute-moonbit-libnode.toml`](profiles/cute-moonbit-libnode.toml)):
+
+```toml
+[modules]
+replace = ["path", "punycode", "querystring"]
+```
+
+```bash
+# List verified MoonBit replacement modules
+moon run --target native cmd/cute -- modules
+
+# Emit JSON Build Plan with moonbit_replacements and 0004-js2c-override-file.patch
+moon run --target native cmd/cute -- plan cute-moonbit-libnode
+
+# Compile MoonBit modules to drop-in lib/*.js, generate js2c_overrides.txt, and differentially verify
+moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
+```
 
 ### Measured Binary Sizes — Standalone Executable (`node`, `linux-amd64`)
 
@@ -44,7 +72,7 @@ All figures are exact measured byte counts ([P0 JSON](benchmarks/p0-results-v26.
   - `0` compiled `.o` objects, `0` unstripped `nm -C` symbols, and `0` linker-map references for `node_wasi`, `uvwasi`, `brotli`, and `zstd` (vs `71` compiled objects and `754` unstripped symbols in `upstream-minimal-libnode`).
   - `process.versions.{uvwasi,brotli,zstd}` absent while `process.versions.zlib` remains active; `module.builtinModules.length` drops from `65` to `56`.
 - **Differential Compatibility (17/17 Verified)**: All `13` retained core suites (including `zlib` `gzip`/`deflate`, `worker_threads`, `child_process`, `esm`, `networking`, `streams`) pass identically, while excluded APIs throw explicit errors (`ERR_UNKNOWN_BUILTIN_MODULE`, `ERR_BROTLI_DISABLED`, `ERR_ZSTD_DISABLED`).
-- **Pure MoonBit Core & CLI**: `core/profile`, `core/capability`, `core/graph`, `core/resolver`, `core/plan`, and `cmd/cute` compile with zero warnings and pass all tests on both `--target native` and `--target js`.
+- **Pure MoonBit Core, Replacement Modules & CLI**: `core/*`, `modules/*`, and `cmd/cute` compile with zero warnings and pass all tests on both `--target native` and `--target js`.
 
 ## Quickstart
 
@@ -54,19 +82,24 @@ moon test --target native
 moon test --target js
 
 moon run --target native cmd/cute -- list
-moon run --target native cmd/cute -- inspect cute-minimal
-moon run --target native cmd/cute -- plan cute-minimal
-moon run --target native cmd/cute -- plan-toml profiles/cute-p1-libnode.toml
+moon run --target native cmd/cute -- modules
+moon run --target native cmd/cute -- inspect cute-moonbit-libnode
+moon run --target native cmd/cute -- plan cute-moonbit-libnode
+moon run --target native cmd/cute -- plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
+moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
 ```
 
 ## Repository Layout
 
-- `core/` — Pure MoonBit `cute.toml` parser, capability registry, dependency graph, resolver, and deterministic JSON Build Plan / Lockfile v1 planner (`native` + `js`)
-- `cmd/cute/` — `cute` CLI entrypoint (`list`, `inspect`, `plan`, `plan-toml`)
+- `core/` — Pure MoonBit `cute.toml` parser, capability registry, MoonBit module replacement registry (`core/replace`), dependency graph, resolver, and deterministic JSON Build Plan / Lockfile v1 planner (`native` + `js`)
+- `modules/` — Pure MoonBit drop-in Node.js built-in module implementations (`modules/punycode`, `modules/querystring`, `modules/path`) compiled via `moon build --target js --release`
+- `scripts/` — Pure MoonBit build & differential verification tooling (`scripts/build_moonbit_modules.mbtx`)
+- `cmd/cute/` — `cute` CLI entrypoint (`list`, `modules`, `inspect`, `plan`, `plan-toml`)
 - `upstream/v26.15.0/` — Machine-readable inventories, `bootstrap_audit.json`, `pin.json`, and P0 final report (`p0_findings.md`)
-- `patches/v26.15.0/` — Minimal upstream selective-build patch stack:
+- `patches/v26.15.0/` — Minimal upstream selective-build & module-replacement patch stack:
   - `0001-without-wasi.patch` — `--without-wasi`
   - `0002-js2c-exclude-file.patch` — `tools/js2c.cc --exclude-file` physical JS pruning
   - `0003-without-zstd-brotli.patch` — `--without-brotli` and `--without-zstd`
-- `profiles/` — Declarative `cute.toml` profiles (`cute-p1-minimal.toml`, `cute-p1-libnode.toml`, plus P0 baselines)
+  - `0004-js2c-override-file.patch` — `configure.py --js2c-override-file` per-module MoonBit replacement in `libnode`
+- `profiles/` — Declarative `cute.toml` profiles (`cute-moonbit-libnode.toml`, `cute-emoon.toml`, `cute-p1-minimal.toml`, `cute-p1-libnode.toml`, plus P0 baselines)
 - `benchmarks/` — Measured P0 & P1 benchmark JSON artifacts, reports (`p0-baseline.md`, `p1-report.md`), and CI workflows (`.github/workflows/p0-poc-benchmark.yml`, `.github/workflows/p1-benchmark.yml`)

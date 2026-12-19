@@ -1,0 +1,38 @@
+///|
+/// Verify querystring escape/unescape match Node.js percent-encoding rules.
+test "querystring escape and unescape handle ASCII, spaces, and UTF-8" {
+  assert_eq(@querystring.escape("hello world!"), "hello%20world!")
+  assert_eq(@querystring.escape("a=1&b=2"), "a%3D1%26b%3D2")
+  assert_eq(@querystring.escape("日本語"), "%E6%97%A5%E6%9C%AC%E8%AA%9E")
+  assert_eq(@querystring.unescape("hello+world%21"), "hello world!")
+  assert_eq(@querystring.unescape("%E6%97%A5%E6%9C%AC%E8%AA%9E"), "日本語")
+  assert_eq(@querystring.unescape("bad%ZZesc"), "bad%ZZesc")
+}
+
+///|
+/// Verify parse_pairs and stringify_pairs handle repeated keys, custom sep/eq, and max_keys.
+test "querystring parse_pairs and stringify_pairs match Node.js behavior" {
+  let pairs = @querystring.parse_pairs(
+    "foo=bar&abc=xyz&abc=123&empty=",
+    "&",
+    "=",
+    1000,
+  )
+  assert_eq(pairs, [
+    ("foo", "bar"),
+    ("abc", "xyz"),
+    ("abc", "123"),
+    ("empty", ""),
+  ])
+
+  let limited = @querystring.parse_pairs("a=1&b=2&c=3", "&", "=", 2)
+  assert_eq(limited, [("a", "1"), ("b", "2")])
+
+  let custom = @querystring.parse_pairs("k1:v1;k2:v2", ";", ":", 1000)
+  assert_eq(custom, [("k1", "v1"), ("k2", "v2")])
+
+  assert_eq(
+    @querystring.stringify_pairs([("foo", "bar"), ("baz", "qux 1")], "&", "="),
+    "foo=bar&baz=qux%201",
+  )
+}

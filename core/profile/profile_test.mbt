@@ -36,6 +36,7 @@ test "parse_toml parses cute-p1-libnode declarative profile" {
       assert_true(p.shared)
       assert_eq(p.include_caps, ["core", "filesystem"])
       assert_eq(p.exclude_caps, ["wasi", "brotli", "zstd"])
+      assert_eq(p.replace_modules, [])
       assert_true(p.apply_js2c_excludes)
     }
     Err(e) => fail("unexpected parse error: " + e.message())
@@ -67,17 +68,19 @@ test "parse_toml rejects invalid sections, keys, and conflicting build modes" {
 }
 
 ///|
-/// Verify libnode-static mode and small-icu intl option parse and validate conflicts.
-test "parse_toml supports libnode-static and build.intl" {
+/// Verify libnode-static mode, small-icu intl option, and [modules] replace parse cleanly.
+test "parse_toml supports libnode-static, build.intl, and [modules] replace" {
   let toml =
     #|[profile]
-    #|name = "cute-emoon"
+    #|name = "cute-moonbit-libnode"
     #|[upstream]
     #|version = "v26.15.0"
     #|commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
     #|[capabilities]
     #|include = ["core", "filesystem", "http", "tls", "intl"]
     #|exclude = ["wasi", "sqlite", "brotli", "zstd"]
+    #|[modules]
+    #|replace = ["punycode", "querystring", "path"]
     #|[build]
     #|mode = "libnode-static"
     #|intl = "small-icu"
@@ -90,6 +93,7 @@ test "parse_toml supports libnode-static and build.intl" {
       assert_false(p.shared)
       assert_true(p.static_lib)
       assert_eq(p.intl_mode, "small-icu")
+      assert_eq(p.replace_modules, ["punycode", "querystring", "path"])
     }
     Err(e) => fail("unexpected parse error: " + e.message())
   }
