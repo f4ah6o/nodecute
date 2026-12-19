@@ -1,8 +1,8 @@
 ///|
 /// Pure MoonBit implementation of Node.js `node:string_decoder`.
 /// Implements stateful streaming multi-byte boundary decoding for UTF-8,
-/// UTF-16LE, Base64, Base64URL, Latin1, ASCII, and Hex without external
-/// C++ bindings.
+/// UTF-16LE (including surrogate pairs), Base64, Base64URL, Latin1, ASCII,
+/// and Hex without external C++ bindings.
 
 fn ascii_lower(s : String) -> String {
   let buf = StringBuilder()
@@ -238,29 +238,100 @@ fn decode_utf8(
 }
 
 ///|
-/// Decode UTF-16LE byte stream on 2-byte code-unit boundaries, buffering only
-/// a trailing odd byte across chunks (matching Node.js src/string_decoder.cc).
-/// Why not buffer lone high surrogates here: Node.js v26.15.0 StringDecoder
-/// decodes UCS-2/UTF-16LE strictly per 2-byte code unit and emits high
-/// surrogates immediately when a 2-byte pair completes.
-fn decode_utf16le(
+fn write_utf16le_pairs(
+  buf : StringBuilder,
   data : Array[Byte],
+  start : Int,
+  end : Int,
+) -> Unit {
+  let mut i = start
+  while i + 1 < end {
+    let cu = data[i].to_int() | (data[i + 1].to_int() << 8)
+    if cu >= 0xD800 && cu <= 0xDBFF && i + 3 < end {
+      let cu2 = data[i + 2].to_int() | (data[i + 3].to_int() << 8)
+      if cu2 >= 0xDC00 && cu2 <= 0xDFFF {
+        let cp = 0x10000 + ((cu - 0xD800) << 10) + (cu2 - 0xDC00)
+        buf.write_char(Int::unsafe_to_char(cp))
+        i += 4
+        continue
+      }
+    }
+    buf.write_char(Int::unsafe_to_char(cu))
+    i += 2
+  }
+}
+
+///|
+/// Decode UTF-16LE byte stream matching Node.js StringDecoder's exact
+/// `fillLast` + `utf16Text` + `utf16End` state machine:
+/// - Completing a 1-byte pending odd byte (`lastTotal == 2`) emits the 2-byte
+///   code unit immediately without re-buffering a high surrogate.
+/// - Even-length remainders buffer a trailing high surrogate (`lastTotal == 4`),
+///   which waits for 2 more bytes before flushing.
+fn decode_utf16le_step(
+  pending : Array[Byte],
+  chunk : Array[Byte],
   is_end : Bool,
 ) -> (String, Array[Byte]) {
   let buf = StringBuilder()
-  let pending : Array[Byte] = []
-  let len = data.length()
-  let mut i = 0
-  while i < len {
-    if i + 1 >= len {
-      if !is_end {
-        pending.push(data[i])
+  let next_pending : Array[Byte] = []
+  let mut offset = 0
+  let clen = chunk.length()
+
+  if clen > 0 {
+    let plen = pending.length()
+    if plen == 1 {
+      let cu = pending[0].to_int() | (chunk[0].to_int() << 8)
+      buf.write_char(Int::unsafe_to_char(cu))
+      offset = 1
+    } else if plen == 2 {
+      if clen < 2 {
+        next_pending.push(pending[0])
+        next_pending.push(pending[1])
+        next_pending.push(chunk[0])
+        if is_end {
+          let cu = next_pending[0].to_int() | (next_pending[1].to_int() << 8)
+          buf.write_char(Int::unsafe_to_char(cu))
+          return (buf.to_string(), [])
+        }
+        return ("", next_pending)
       }
-      break
+      let four : Array[Byte] = [pending[0], pending[1], chunk[0], chunk[1]]
+      write_utf16le_pairs(buf, four, 0, 4)
+      offset = 2
+    } else if plen == 3 {
+      let four : Array[Byte] = [pending[0], pending[1], pending[2], chunk[0]]
+      write_utf16le_pairs(buf, four, 0, 4)
+      offset = 1
     }
-    let cu = data[i].to_int() | (data[i + 1].to_int() << 8)
-    buf.write_char(Int::unsafe_to_char(cu))
-    i += 2
+
+    let rem = clen - offset
+    if rem > 0 {
+      if rem % 2 == 1 {
+        write_utf16le_pairs(buf, chunk, offset, clen - 1)
+        if !is_end {
+          next_pending.push(chunk[clen - 1])
+        }
+      } else {
+        let last_cu = chunk[clen - 2].to_int() | (chunk[clen - 1].to_int() << 8)
+        if !is_end && last_cu >= 0xD800 && last_cu <= 0xDBFF {
+          write_utf16le_pairs(buf, chunk, offset, clen - 2)
+          next_pending.push(chunk[clen - 2])
+          next_pending.push(chunk[clen - 1])
+        } else {
+          write_utf16le_pairs(buf, chunk, offset, clen)
+        }
+      }
+    }
+    return (buf.to_string(), next_pending)
+  }
+
+  if is_end {
+    let plen = pending.length()
+    if plen >= 2 {
+      write_utf16le_pairs(buf, pending, 0, plen - plen % 2)
+    }
+    return (buf.to_string(), [])
   }
   (buf.to_string(), pending)
 }
@@ -356,6 +427,9 @@ pub fn decode_step(
   chunk : Array[Byte],
   is_end : Bool,
 ) -> (String, Array[Byte]) {
+  if encoding == "utf16le" {
+    return decode_utf16le_step(pending, chunk, is_end)
+  }
   let data : Array[Byte] = []
   for b in pending {
     data.push(b)
@@ -368,7 +442,6 @@ pub fn decode_step(
   }
   match encoding {
     "utf8" => decode_utf8(data, is_end)
-    "utf16le" => decode_utf16le(data, is_end)
     "base64" => decode_base64(data, false, is_end)
     "base64url" => decode_base64(data, true, is_end)
     "latin1" => (decode_latin1(data), [])
