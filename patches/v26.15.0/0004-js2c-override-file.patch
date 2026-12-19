@@ -1,5 +1,5 @@
 diff --git a/configure.py b/configure.py
-index 0cdbc94e..a4b7d210 100755
+index 9451953..f391df7 100644
 --- a/configure.py
 +++ b/configure.py
 @@ -1145,6 +1145,12 @@ parser.add_argument('--without-zstd',
@@ -15,7 +15,7 @@ index 0cdbc94e..a4b7d210 100755
  parser.add_argument('--experimental-quic',
      action='store_true',
      dest='experimental_quic',
-@@ -2032,6 +2038,49 @@ def configure_js2c_excludes(o):
+@@ -2037,6 +2043,49 @@ def configure_js2c_excludes(o):
    else:
      o['variables']['node_js2c_exclude_file'] = ''
  
@@ -64,8 +64,8 @@ index 0cdbc94e..a4b7d210 100755
 +
  def configure_node_cctest_sources(o):
    o['variables']['node_cctest_sources'] = [] + \
-     SearchFiles('test/cctest', 'cc')
-@@ -3211,6 +3260,7 @@ configure_intl(output)
+     SearchFiles('test/cctest', 'cc') + \
+@@ -3205,6 +3254,7 @@ configure_intl(output)
  configure_static(output)
  configure_inspector(output)
  configure_js2c_excludes(output)
