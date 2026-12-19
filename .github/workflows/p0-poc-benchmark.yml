@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_DIR: /tmp/nodecute-ccache
       CCACHE_MAXSIZE: "4G"
       CCACHE_COMPRESS: "1"
       CCACHE_COMPRESSLEVEL: "6"
@@ -44,7 +44,7 @@ jobs:
       - name: Cache ccache
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/ccache
+          path: /tmp/nodecute-ccache
           key: ccache-v2-v26.15.0-${{ matrix.profile }}-${{ hashFiles('patches/v26.15.0/**') }}
           restore-keys: |
             ccache-v2-v26.15.0-${{ matrix.profile }}-
