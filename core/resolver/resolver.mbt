@@ -4,6 +4,7 @@ pub(all) struct ProfileSpec {
   name : String
   include_caps : Array[String]
   exclude_caps : Array[String]
+  replace_modules : Array[String]
   shared : Bool
   static_lib : Bool
   intl_mode : String
@@ -22,6 +23,7 @@ pub(all) struct ResolvedPlan {
   target : String
   included : Array[String]
   excluded : Array[String]
+  replace_modules : Array[String]
   shared : Bool
   static_lib : Bool
   intl_mode : String
@@ -37,12 +39,14 @@ pub(all) enum ResolveError {
   MandatoryExcluded(String)
   ExcludeConflict(String, String, Array[String])
   UnverifiedRemoval(String)
+  UnknownReplaceModule(String)
+  ReplaceExcludedConflict(String, String)
 }
 
 ///|
-/// Resolve a declarative profile into a deterministic capability set.
+/// Resolve a declarative profile into a deterministic capability & module-replacement plan.
 /// Rejects unknown IDs, mandatory exclusions, dependency conflicts (with path),
-/// and unverified removals rather than silently accepting unsupported builds.
+/// unverified removals, unknown MoonBit replacement modules, and replace-vs-exclude conflicts.
 pub fn resolve(
   reg : @capability.Registry,
   profile : ProfileSpec,
@@ -96,6 +100,25 @@ pub fn resolve(
     }
   }
 
+  // Validate per-module MoonBit replacements against the verified registry
+  // and ensure no replaced module belongs to an excluded capability.
+  let rep_reg = @replace.v26_15_0_replacements()
+  let sorted_replaces : Array[String] = []
+  for mod_id in profile.replace_modules {
+    match rep_reg.find(mod_id) {
+      None => return Err(UnknownReplaceModule(mod_id))
+      Some(m) => {
+        if sorted_excludes.contains(m.capability) {
+          return Err(ReplaceExcludedConflict(mod_id, m.capability))
+        }
+        if !sorted_replaces.contains(mod_id) {
+          sorted_replaces.push(mod_id)
+        }
+      }
+    }
+  }
+  sorted_replaces.sort_by(fn(a, b) { a.lexical_compare(b) })
+
   let included_map : Map[String, Bool] = Map([])
   for id in closure {
     included_map.set(id, true)
@@ -120,6 +143,7 @@ pub fn resolve(
     target: profile.target,
     included,
     excluded: sorted_excludes,
+    replace_modules: sorted_replaces,
     shared: profile.shared,
     static_lib: profile.static_lib,
     intl_mode: profile.intl_mode,
@@ -138,5 +162,9 @@ pub fn ResolveError::message(self : ResolveError) -> String {
       "cannot exclude '" + ex + "': required by '" + req_by + "' via " + path.join(" -> ")
     UnverifiedRemoval(id) =>
       "cannot exclude unverified capability '" + id + "' (physical elimination not yet verified)"
+    UnknownReplaceModule(id) =>
+      "unknown MoonBit replacement module: '" + id + "' (not in verified registry)"
+    ReplaceExcludedConflict(mod_id, cap) =>
+      "cannot replace module '" + mod_id + "' with MoonBit: owning capability '" + cap + "' is excluded"
   }
 }

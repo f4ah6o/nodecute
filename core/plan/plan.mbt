@@ -8,6 +8,18 @@ let patch_0002_js2c : String = "patches/v26.15.0/0002-js2c-exclude-file.patch"
 let patch_0003_zstd_brotli : String = "patches/v26.15.0/0003-without-zstd-brotli.patch"
 
 ///|
+let patch_0004_js2c_override : String = "patches/v26.15.0/0004-js2c-override-file.patch"
+
+///|
+#derive(Eq, Debug)
+pub(all) struct ModuleReplacement {
+  module_id : String
+  upstream_path : String
+  moonbit_package : String
+  artifact_path : String
+}
+
+///|
 #derive(Eq, Debug)
 pub(all) struct BuildPlan {
   lockfile_version : Int
@@ -19,6 +31,7 @@ pub(all) struct BuildPlan {
   configure_flags : Array[String]
   patches : Array[String]
   js2c_excludes : Array[String]
+  moonbit_replacements : Array[ModuleReplacement]
   included_capabilities : Array[String]
   excluded_capabilities : Array[String]
   strip_binary : Bool
@@ -32,8 +45,9 @@ fn push_unique(arr : Array[String], val : String) -> Unit {
 }
 
 ///|
-/// Lower a resolved capability plan into concrete upstream configure.py flags,
-/// ordered minimal patch files, and physical js2c exclude entries.
+/// Lower a resolved capability & module-replacement plan into concrete upstream
+/// configure.py flags, ordered minimal patch files, physical js2c exclude entries,
+/// and per-module MoonBit js2c overrides.
 pub fn build_plan(
   reg : @capability.Registry,
   resolved : @resolver.ResolvedPlan,
@@ -65,8 +79,31 @@ pub fn build_plan(
   if resolved.apply_js2c_excludes && js2c_excludes.length() > 0 {
     push_unique(patches, patch_0002_js2c)
   }
-  // Patch stack ordering: 0003 builds on 0002, and 0002 builds on 0001.
-  if patches.contains(patch_0003_zstd_brotli) {
+
+  let rep_reg = @replace.v26_15_0_replacements()
+  let moonbit_replacements : Array[ModuleReplacement] = []
+  for mod_id in resolved.replace_modules {
+    match rep_reg.find(mod_id) {
+      Some(m) =>
+        moonbit_replacements.push({
+          module_id: m.id,
+          upstream_path: m.upstream_lib_path,
+          moonbit_package: m.moonbit_package,
+          artifact_path: m.artifact_path,
+        })
+      None => ()
+    }
+  }
+  if moonbit_replacements.length() > 0 {
+    push_unique(patches, patch_0004_js2c_override)
+  }
+
+  // Patch stack ordering: 0004 builds on 0003, 0003 on 0002, 0002 on 0001.
+  if patches.contains(patch_0004_js2c_override) {
+    push_unique(patches, patch_0003_zstd_brotli)
+    push_unique(patches, patch_0002_js2c)
+    push_unique(patches, patch_0001_wasi)
+  } else if patches.contains(patch_0003_zstd_brotli) {
     push_unique(patches, patch_0002_js2c)
     push_unique(patches, patch_0001_wasi)
   } else if patches.contains(patch_0002_js2c) {
@@ -108,6 +145,7 @@ pub fn build_plan(
     configure_flags: flags,
     patches,
     js2c_excludes,
+    moonbit_replacements,
     included_capabilities: resolved.included,
     excluded_capabilities: resolved.excluded,
     strip_binary: resolved.strip,
@@ -116,7 +154,7 @@ pub fn build_plan(
 
 ///|
 /// Parse a declarative cute.toml string, verify its upstream pin against `reg`,
-/// resolve capabilities, and lower into a deterministic BuildPlan / lockfile.
+/// resolve capabilities & MoonBit replacements, and lower into a deterministic BuildPlan / lockfile.
 pub fn plan_from_toml(
   reg : @capability.Registry,
   toml_text : String,
@@ -160,6 +198,21 @@ fn json_str_array(items : Array[String]) -> Json {
 }
 
 ///|
+fn json_replacements_array(items : Array[ModuleReplacement]) -> Json {
+  let arr : Array[Json] = []
+  for item in items {
+    let obj : Map[String, Json] = {
+      "module": Json::string(item.module_id),
+      "upstream_path": Json::string(item.upstream_path),
+      "moonbit_package": Json::string(item.moonbit_package),
+      "artifact_path": Json::string(item.artifact_path),
+    }
+    arr.push(Json::object(obj))
+  }
+  Json::array(arr)
+}
+
+///|
 pub fn BuildPlan::to_json_string(self : BuildPlan) -> String {
   let obj : Map[String, Json] = {
     "lockfile_version": Json::number(self.lockfile_version.to_double()),
@@ -171,6 +224,7 @@ pub fn BuildPlan::to_json_string(self : BuildPlan) -> String {
     "configure_flags": json_str_array(self.configure_flags),
     "patches": json_str_array(self.patches),
     "js2c_excludes": json_str_array(self.js2c_excludes),
+    "moonbit_replacements": json_replacements_array(self.moonbit_replacements),
     "included_capabilities": json_str_array(self.included_capabilities),
     "excluded_capabilities": json_str_array(self.excluded_capabilities),
     "strip_binary": Json::boolean(self.strip_binary),
@@ -179,7 +233,7 @@ pub fn BuildPlan::to_json_string(self : BuildPlan) -> String {
 }
 
 ///|
-/// Built-in P0 & P1 comparison profiles.
+/// Built-in P0, P1, and MoonBit-module-replacement profiles.
 pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
   match name {
     "upstream-full" =>
@@ -187,6 +241,7 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         name: "upstream-full",
         include_caps: [],
         exclude_caps: [],
+        replace_modules: [],
         shared: false,
         static_lib: false,
         intl_mode: "",
@@ -203,6 +258,7 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "crypto", "tls", "inspector", "intl", "sqlite", "ffi", "amaro",
           "lief", "sea", "npm", "snapshot", "code_cache",
         ],
+        replace_modules: [],
         shared: false,
         static_lib: false,
         intl_mode: "",
@@ -219,6 +275,7 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "crypto", "tls", "inspector", "intl", "sqlite", "ffi", "amaro",
           "lief", "sea", "npm", "snapshot", "code_cache", "wasi",
         ],
+        replace_modules: [],
         shared: false,
         static_lib: false,
         intl_mode: "",
@@ -236,6 +293,7 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "lief", "sea", "npm", "snapshot", "code_cache", "wasi", "brotli",
           "zstd",
         ],
+        replace_modules: [],
         shared: false,
         static_lib: false,
         intl_mode: "",
@@ -253,6 +311,7 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "lief", "sea", "npm", "snapshot", "code_cache", "wasi", "brotli",
           "zstd",
         ],
+        replace_modules: [],
         shared: true,
         static_lib: false,
         intl_mode: "",
@@ -269,6 +328,7 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "inspector", "sqlite", "ffi", "amaro", "lief", "sea", "npm", "wasi",
           "brotli", "zstd",
         ],
+        replace_modules: [],
         shared: true,
         static_lib: false,
         intl_mode: "",
@@ -284,6 +344,7 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         exclude_caps: [
           "inspector", "ffi", "lief", "sea", "npm", "wasi", "brotli", "zstd",
         ],
+        replace_modules: [],
         shared: false,
         static_lib: false,
         intl_mode: "",
@@ -303,6 +364,27 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "inspector", "sqlite", "ffi", "amaro", "lief", "sea", "npm",
           "snapshot", "code_cache", "wasi", "brotli", "zstd",
         ],
+        replace_modules: [],
+        shared: false,
+        static_lib: true,
+        intl_mode: "small-icu",
+        lto: false,
+        strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: true,
+      })
+    "cute-moonbit-libnode" =>
+      Some({
+        name: "cute-moonbit-libnode",
+        include_caps: [
+          "core", "filesystem", "networking", "dns", "http", "http2", "crypto",
+          "tls", "compression", "subprocess", "workers", "intl",
+        ],
+        exclude_caps: [
+          "inspector", "sqlite", "ffi", "amaro", "lief", "sea", "npm",
+          "snapshot", "code_cache", "wasi", "brotli", "zstd",
+        ],
+        replace_modules: ["path", "punycode", "querystring"],
         shared: false,
         static_lib: true,
         intl_mode: "small-icu",
