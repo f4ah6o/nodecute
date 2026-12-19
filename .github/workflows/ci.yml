@@ -11,6 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.0"
+
       - name: Install MoonBit
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
@@ -26,20 +30,39 @@ jobs:
       - name: Smoke test cute CLI
         run: |
           moon run --target native cmd/cute -- list
+          moon run --target native cmd/cute -- modules
           moon run --target native cmd/cute -- inspect cute-p1-minimal
+          moon run --target native cmd/cute -- inspect cute-moonbit-libnode
           moon run --target native cmd/cute -- plan cute-p1-minimal
           moon run --target native cmd/cute -- plan cute-p1-libnode
+          moon run --target native cmd/cute -- plan cute-moonbit-libnode
           moon run --target native cmd/cute -- plan-toml "$(cat profiles/cute-p1-libnode.toml)"
+          moon run --target native cmd/cute -- plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
+
+      - name: Build & differentially verify MoonBit replacement modules
+        run: |
+          moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
+          test -s dist/modules/js2c_overrides.txt
+          grep -q 'nodecute:moonbit-module:punycode' dist/modules/punycode.js
+          grep -q 'nodecute:moonbit-module:querystring' dist/modules/querystring.js
+          grep -q 'nodecute:moonbit-module:path' dist/modules/path.js
 
   patch-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Install ninja & MoonBit
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Verify v26.15.0 patch stack (executable + libnode)
+      - name: Build MoonBit replacement modules for js2c override check
+        run: |
+          moon run scripts/build_moonbit_modules.mbtx --target native
+
+      - name: Verify v26.15.0 patch stack (executable + libnode + MoonBit js2c overrides)
         run: |
           git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git /tmp/node-upstream
           cd /tmp/node-upstream
@@ -61,6 +84,7 @@ jobs:
           grep -q '^lib/internal/crypto/$' node_js2c_excludes.txt
           ! grep -E "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           python3 ./configure.py --ninja --shared \
+            --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" \
             --without-wasi --without-brotli --without-zstd \
             --without-ssl --without-inspector --without-intl \
             --without-npm --without-sqlite --without-ffi --without-amaro \
@@ -68,3 +92,10 @@ jobs:
             --disable-single-executable-application
           grep -q 'libnode\.so' out/Release/build.ninja
           ! grep -E "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
+          test -s node_js2c_overrides.txt
+          grep -q '^lib/punycode\.js=' node_js2c_overrides.txt
+          grep -q '^lib/querystring\.js=' node_js2c_overrides.txt
+          grep -q '^lib/path\.js=' node_js2c_overrides.txt
+          grep -q 'nodecute:moonbit-module:punycode' lib/punycode.js
+          grep -q 'nodecute:moonbit-module:querystring' lib/querystring.js
+          grep -q 'nodecute:moonbit-module:path' lib/path.js

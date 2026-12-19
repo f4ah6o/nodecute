@@ -1,0 +1,357 @@
+----
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+#borrow(cmd)
+extern "C" fn c_system(cmd : Bytes) -> Int = "system"
+
+///|
+extern "C" fn c_exit(code : Int) -> Unit = "exit"
+
+///|
+fn run_or_die(cmd : String) -> Unit {
+  let rc = c_system(@utf8.encode(cmd + "\u0000"))
+  if rc != 0 {
+    println("ERROR: command failed (rc=" + rc.to_string() + "): " + cmd)
+    c_exit(1)
+  }
+}
+
+///|
+fn write_file_via_sh(path : String, content : String) -> Unit {
+  let sentinel = "__NODECUTE_MBT_EOF_9F3A7C__"
+  let cmd = "cat << '" + sentinel + "' > '" + path + "'\n" + content + "\n" + sentinel
+  run_or_die(cmd)
+}
+
+///|
+fn wrap_module(
+  mod_id : String,
+  mbt_js_path : String,
+  out_js_path : String,
+  adapter_js : String,
+) -> Unit {
+  let header =
+    "/* nodecute:moonbit-module:" + mod_id + " (compiled from modules/" + mod_id + " via moonc --target js) */\n" +
+    "'use strict';\n" +
+    "const __mbt_exports = {};\n" +
+    "(function(exports) {\n"
+  let footer = "\n})(__mbt_exports);\n\n" + adapter_js + "\n"
+  let tmp_hdr = out_js_path + ".hdr.tmp"
+  let tmp_ftr = out_js_path + ".ftr.tmp"
+  write_file_via_sh(tmp_hdr, header)
+  write_file_via_sh(tmp_ftr, footer)
+  run_or_die(
+    "cat '" + tmp_hdr + "' '" + mbt_js_path + "' '" + tmp_ftr + "' > '" + out_js_path + "' && rm -f '" + tmp_hdr + "' '" + tmp_ftr + "'",
+  )
+}
+
+///|
+fn punycode_adapter() -> String {
+  let s =
+    #|const ucs2 = {
+    #|  decode(str) {
+    #|    const out = [];
+    #|    for (const ch of String(str)) {
+    #|      out.push(ch.codePointAt(0));
+    #|    }
+    #|    return out;
+    #|  },
+    #|  encode(arr) {
+    #|    return String.fromCodePoint(...arr);
+    #|  },
+    #|};
+    #|const punycode = {
+    #|  version: '2.3.1-nodecute-moonbit',
+    #|  ucs2,
+    #|  encode(input) { return __mbt_exports.encode(String(input)); },
+    #|  decode(input) { return __mbt_exports.decode(String(input)); },
+    #|  toASCII(input) { return __mbt_exports.toASCII(String(input)); },
+    #|  toUnicode(input) { return __mbt_exports.toUnicode(String(input)); },
+    #|};
+    #|module.exports = punycode;
+  s
+}
+
+///|
+fn querystring_adapter() -> String {
+  let s =
+    #|function escape(str) {
+    #|  return __mbt_exports.escape(String(str));
+    #|}
+    #|function unescape(str) {
+    #|  return __mbt_exports.unescape(String(str));
+    #|}
+    #|function unescapeBuffer(str, decodeSpaces) {
+    #|  const s = decodeSpaces ? String(str).replace(/\+/g, ' ') : String(str);
+    #|  return Buffer.from(unescape(s), 'utf8');
+    #|}
+    #|function parse(qs, sep, eq, options) {
+    #|  const obj = Object.create(null);
+    #|  if (typeof qs !== 'string' || qs.length === 0) return obj;
+    #|  const effectiveSep = sep ? String(sep) : '&';
+    #|  const effectiveEq = eq ? String(eq) : '=';
+    #|  const maxKeys = options && typeof options.maxKeys === 'number' ? options.maxKeys : 1000;
+    #|  const decodeFn = options && typeof options.decodeURIComponent === 'function' ? options.decodeURIComponent : null;
+    #|  if (decodeFn) {
+    #|    const parts = qs.split(effectiveSep);
+    #|    const limit = maxKeys > 0 ? Math.min(parts.length, maxKeys) : parts.length;
+    #|    for (let i = 0; i < limit; i++) {
+    #|      const p = parts[i];
+    #|      if (!p) continue;
+    #|      const idx = p.indexOf(effectiveEq);
+    #|      const k = decodeFn(idx >= 0 ? p.slice(0, idx) : p);
+    #|      const v = idx >= 0 ? decodeFn(p.slice(idx + effectiveEq.length)) : '';
+    #|      if (obj[k] === undefined) obj[k] = v;
+    #|      else if (Array.isArray(obj[k])) obj[k].push(v);
+    #|      else obj[k] = [obj[k], v];
+    #|    }
+    #|    return obj;
+    #|  }
+    #|  const pairs = JSON.parse(__mbt_exports.parsePairsJson(qs, effectiveSep, effectiveEq, maxKeys));
+    #|  for (let i = 0; i < pairs.length; i++) {
+    #|    const k = pairs[i][0];
+    #|    const v = pairs[i][1];
+    #|    if (obj[k] === undefined) obj[k] = v;
+    #|    else if (Array.isArray(obj[k])) obj[k].push(v);
+    #|    else obj[k] = [obj[k], v];
+    #|  }
+    #|  return obj;
+    #|}
+    #|function stringifyPrimitive(v) {
+    #|  if (typeof v === 'string') return v;
+    #|  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    #|  if (typeof v === 'boolean') return v ? 'true' : 'false';
+    #|  return '';
+    #|}
+    #|function stringify(obj, sep, eq, options) {
+    #|  if (!obj || typeof obj !== 'object') return '';
+    #|  const effectiveSep = sep || '&';
+    #|  const effectiveEq = eq || '=';
+    #|  const encodeFn = options && typeof options.encodeURIComponent === 'function' ? options.encodeURIComponent : escape;
+    #|  const keys = Object.keys(obj);
+    #|  const out = [];
+    #|  for (let i = 0; i < keys.length; i++) {
+    #|    const k = keys[i];
+    #|    const ks = encodeFn(stringifyPrimitive(k)) + effectiveEq;
+    #|    const val = obj[k];
+    #|    if (Array.isArray(val)) {
+    #|      for (let j = 0; j < val.length; j++) {
+    #|        out.push(ks + encodeFn(stringifyPrimitive(val[j])));
+    #|      }
+    #|    } else {
+    #|      out.push(ks + encodeFn(stringifyPrimitive(val)));
+    #|    }
+    #|  }
+    #|  return out.join(effectiveSep);
+    #|}
+    #|module.exports = {
+    #|  unescapeBuffer,
+    #|  unescape,
+    #|  escape,
+    #|  stringify,
+    #|  encode: stringify,
+    #|  parse,
+    #|  decode: parse,
+    #|};
+  s
+}
+
+///|
+fn path_adapter() -> String {
+  let s =
+    #|function assertStr(p, name) {
+    #|  if (typeof p !== 'string') {
+    #|    const err = new TypeError(`The "${name}" argument must be of type string. Received ${typeof p}`);
+    #|    err.code = 'ERR_INVALID_ARG_TYPE';
+    #|    throw err;
+    #|  }
+    #|}
+    #|function posixParse(p) {
+    #|  assertStr(p, 'path');
+    #|  const ret = { root: '', dir: '', base: '', ext: '', name: '' };
+    #|  if (p.length === 0) return ret;
+    #|  ret.root = p.charCodeAt(0) === 47 ? '/' : '';
+    #|  ret.base = __mbt_exports.posixBasename(p, '');
+    #|  ret.ext = __mbt_exports.posixExtname(p);
+    #|  ret.name = ret.ext.length > 0 ? ret.base.slice(0, ret.base.length - ret.ext.length) : ret.base;
+    #|  if (ret.base.length === 0) {
+    #|    ret.dir = ret.root;
+    #|  } else {
+    #|    const d = __mbt_exports.posixDirname(p);
+    #|    ret.dir = (d === '.' && !p.startsWith('./') && !p.startsWith('/')) ? '' : d;
+    #|  }
+    #|  return ret;
+    #|}
+    #|function posixFormat(pathObject) {
+    #|  if (pathObject === null || typeof pathObject !== 'object') {
+    #|    const err = new TypeError('The "pathObject" argument must be of type object.');
+    #|    err.code = 'ERR_INVALID_ARG_TYPE';
+    #|    throw err;
+    #|  }
+    #|  const dir = pathObject.dir || pathObject.root || '';
+    #|  const base = pathObject.base || ((pathObject.name || '') + (pathObject.ext || ''));
+    #|  if (!dir) return base;
+    #|  return dir === pathObject.root ? dir + base : dir + '/' + base;
+    #|}
+    #|const posix = {
+    #|  resolve(...args) {
+    #|    for (let i = 0; i < args.length; i++) assertStr(args[i], `paths[${i}]`);
+    #|    const cwd = (typeof process !== 'undefined' && process && typeof process.cwd === 'function') ? process.cwd() : '/';
+    #|    return __mbt_exports.posixResolveJson(JSON.stringify(args), cwd);
+    #|  },
+    #|  normalize(p) {
+    #|    assertStr(p, 'path');
+    #|    return __mbt_exports.posixNormalize(p);
+    #|  },
+    #|  isAbsolute(p) {
+    #|    assertStr(p, 'path');
+    #|    return __mbt_exports.posixIsAbsolute(p);
+    #|  },
+    #|  join(...args) {
+    #|    for (let i = 0; i < args.length; i++) assertStr(args[i], `paths[${i}]`);
+    #|    return __mbt_exports.posixJoinJson(JSON.stringify(args));
+    #|  },
+    #|  relative(from, to) {
+    #|    assertStr(from, 'from');
+    #|    assertStr(to, 'to');
+    #|    const cwd = (typeof process !== 'undefined' && process && typeof process.cwd === 'function') ? process.cwd() : '/';
+    #|    return __mbt_exports.posixRelative(from, to, cwd);
+    #|  },
+    #|  toNamespacedPath(p) { return p; },
+    #|  dirname(p) {
+    #|    assertStr(p, 'path');
+    #|    return __mbt_exports.posixDirname(p);
+    #|  },
+    #|  basename(p, suffix) {
+    #|    assertStr(p, 'path');
+    #|    if (suffix !== undefined) assertStr(suffix, 'suffix');
+    #|    return __mbt_exports.posixBasename(p, suffix === undefined ? '' : suffix);
+    #|  },
+    #|  extname(p) {
+    #|    assertStr(p, 'path');
+    #|    return __mbt_exports.posixExtname(p);
+    #|  },
+    #|  format: posixFormat,
+    #|  parse: posixParse,
+    #|  sep: '/',
+    #|  delimiter: ':',
+    #|  posix: null,
+    #|  win32: null,
+    #|  _makeLong(p) { return p; },
+    #|};
+    #|posix.posix = posix;
+    #|posix.win32 = posix;
+    #|module.exports = posix;
+  s
+}
+
+///|
+fn differential_verify_script() -> String {
+  let s =
+    #|const assert = require('node:assert/strict');
+    #|const fs = require('node:fs');
+    #|const path = require('node:path');
+    #|const nodePuny = require('node:punycode');
+    #|const nodeQs = require('node:querystring');
+    #|const nodePath = require('node:path');
+    #|const mbtPuny = require(path.join(__dirname, 'punycode.js'));
+    #|const mbtQs = require(path.join(__dirname, 'querystring.js'));
+    #|const mbtPath = require(path.join(__dirname, 'path.js'));
+    #|for (const id of ['punycode', 'querystring', 'path']) {
+    #|  const src = fs.readFileSync(path.join(__dirname, id + '.js'), 'utf8');
+    #|  assert.ok(src.includes('nodecute:moonbit-module:' + id), 'missing provenance marker for ' + id);
+    #|}
+    #|// 1. Differential punycode
+    #|for (const s of ['mañana', '☃-⌘', '日本語', 'abc', '']) {
+    #|  assert.equal(mbtPuny.encode(s), nodePuny.encode(s));
+    #|  assert.equal(mbtPuny.decode(mbtPuny.encode(s)), nodePuny.decode(nodePuny.encode(s)));
+    #|}
+    #|for (const d of ['mañana.com', '☃-⌘.com', '日本語.jp', 'user@mañana.com', 'example.com']) {
+    #|  assert.equal(mbtPuny.toASCII(d), nodePuny.toASCII(d));
+    #|  assert.equal(mbtPuny.toUnicode(mbtPuny.toASCII(d)), nodePuny.toUnicode(nodePuny.toASCII(d)));
+    #|}
+    #|// 2. Differential querystring
+    #|for (const s of ['hello world!', 'a=1&b=2', '日本語', 'foo+bar%20baz']) {
+    #|  assert.equal(mbtQs.escape(s), nodeQs.escape(s));
+    #|  assert.equal(mbtQs.unescape(mbtQs.escape(s)), nodeQs.unescape(nodeQs.escape(s)));
+    #|}
+    #|assert.deepEqual(Object.assign({}, mbtQs.parse('foo=bar&abc=xyz&abc=123&empty=')), Object.assign({}, nodeQs.parse('foo=bar&abc=xyz&abc=123&empty=')));
+    #|assert.deepEqual(Object.assign({}, mbtQs.parse('k1:v1;k2:v2', ';', ':')), Object.assign({}, nodeQs.parse('k1:v1;k2:v2', ';', ':')));
+    #|assert.equal(mbtQs.stringify({ foo: 'bar', baz: ['qux', 'quux'], corge: '' }), nodeQs.stringify({ foo: 'bar', baz: ['qux', 'quux'], corge: '' }));
+    #|// 3. Differential path.posix
+    #|for (const p of ['/foo/bar//baz/asdf/quux/..', 'foo/bar/../baz/', '', '/', '/a/b/c.tar.gz', '.hidden', '..']) {
+    #|  assert.equal(mbtPath.posix.normalize(p), nodePath.posix.normalize(p));
+    #|  assert.equal(mbtPath.posix.isAbsolute(p), nodePath.posix.isAbsolute(p));
+    #|  assert.equal(mbtPath.posix.dirname(p), nodePath.posix.dirname(p));
+    #|  assert.equal(mbtPath.posix.basename(p), nodePath.posix.basename(p));
+    #|  assert.equal(mbtPath.posix.extname(p), nodePath.posix.extname(p));
+    #|}
+    #|assert.equal(mbtPath.posix.basename('/foo/bar/baz.html', '.html'), nodePath.posix.basename('/foo/bar/baz.html', '.html'));
+    #|assert.equal(mbtPath.posix.join('/foo', 'bar', 'baz/asdf', 'quux', '..'), nodePath.posix.join('/foo', 'bar', 'baz/asdf', 'quux', '..'));
+    #|assert.equal(mbtPath.posix.resolve('/foo/bar', './baz'), nodePath.posix.resolve('/foo/bar', './baz'));
+    #|assert.equal(mbtPath.posix.relative('/data/orandea/test/aaa', '/data/orandea/impl/bbb'), nodePath.posix.relative('/data/orandea/test/aaa', '/data/orandea/impl/bbb'));
+    #|console.log('DIFFERENTIAL VERIFICATION PASSED: 3/3 MoonBit modules match Node.js builtins');
+  s
+}
+
+///|
+/// Build Pure MoonBit replacement modules for libnode (`--target js --release`),
+/// wrap them into drop-in `lib/*.js` files + `js2c_overrides.txt`, and run
+/// differential verification against Node.js built-ins.
+/// Usage: `moon run scripts/build_moonbit_modules.mbtx --target native [-- --out dist/modules --verify]`
+fn main {
+  let args = @env.args()
+  let mut out_dir = "dist/modules"
+  let mut do_verify = false
+  let mut i = 1
+  while i < args.length() {
+    if args[i] == "--out" && i + 1 < args.length() {
+      out_dir = args[i + 1]
+      i += 1
+    } else if args[i] == "--verify" {
+      do_verify = true
+    }
+    i += 1
+  }
+
+  println("=== 1. Building Pure MoonBit replacement modules (--target js --release) ===")
+  run_or_die("moon build --target js --release")
+  run_or_die("mkdir -p '" + out_dir + "'")
+
+  println("=== 2. Packaging drop-in Node.js lib/*.js replacements in " + out_dir + " ===")
+  wrap_module(
+    "punycode",
+    "_build/js/release/build/modules/punycode/punycode.js",
+    out_dir + "/punycode.js",
+    punycode_adapter(),
+  )
+  wrap_module(
+    "querystring",
+    "_build/js/release/build/modules/querystring/querystring.js",
+    out_dir + "/querystring.js",
+    querystring_adapter(),
+  )
+  wrap_module(
+    "path",
+    "_build/js/release/build/modules/path/path.js",
+    out_dir + "/path.js",
+    path_adapter(),
+  )
+
+  let map_cmd =
+    "ROOT=$(pwd); printf 'lib/path.js=%s/" + out_dir + "/path.js\\nlib/punycode.js=%s/" + out_dir + "/punycode.js\\nlib/querystring.js=%s/" + out_dir + "/querystring.js\\n' \"$ROOT\" \"$ROOT\" \"$ROOT\" > '" + out_dir + "/js2c_overrides.txt'"
+  run_or_die(map_cmd)
+  println("Wrote " + out_dir + "/js2c_overrides.txt")
+
+  if do_verify {
+    println("=== 3. Running differential verification against Node.js builtins ===")
+    let verify_js = out_dir + "/_diff_verify.cjs"
+    write_file_via_sh(verify_js, differential_verify_script())
+    run_or_die("node '" + verify_js + "' && rm -f '" + verify_js + "'")
+  }
+}
