@@ -2,16 +2,34 @@ name: P1 Benchmark & libnode Verification
 
 on:
   workflow_dispatch:
+    inputs:
+      include_baseline:
+        description: "Also build unpatched upstream-minimal-libnode baseline"
+        type: boolean
+        default: true
   pull_request:
     paths:
       - 'patches/**'
       - 'profiles/cute-p1-*.toml'
       - '.github/workflows/p1-benchmark.yml'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build-and-verify:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    if: matrix.apply_patches == 'true' || (github.event_name == 'workflow_dispatch' && inputs.include_baseline)
+    env:
+      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_MAXSIZE: "4G"
+      CCACHE_COMPRESS: "1"
+      CCACHE_COMPRESSLEVEL: "6"
+      CCACHE_BASEDIR: "/tmp/node-src"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_SLOPPINESS: "pch_defines,time_macros,include_file_mtime,include_file_ctime"
     strategy:
       fail-fast: false
       matrix:
@@ -35,20 +53,20 @@ jobs:
 
       - name: Install build and compression tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build ccache brotli zstd gzip binutils time python3
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build ccache brotli zstd gzip binutils time python3
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
-          path: ~/.ccache
-          key: ccache-v26.15.0-${{ matrix.profile }}-${{ hashFiles('patches/v26.15.0/*.patch') }}
+          path: ${{ runner.temp }}/ccache
+          key: ccache-v2-v26.15.0-${{ matrix.profile }}-${{ hashFiles('patches/v26.15.0/*.patch') }}
           restore-keys: |
-            ccache-v26.15.0-${{ matrix.profile }}-
-            ccache-v26.15.0-upstream-minimal-libnode-
-            ccache-v26.15.0-cute-minimal-
-            ccache-v26.15.0-upstream-minimal-
-            ccache-v26.15.0-
+            ccache-v2-v26.15.0-${{ matrix.profile }}-
+            ccache-v2-v26.15.0-cute-p1-libnode-
+            ccache-v2-v26.15.0-cute-p1-minimal-
+            ccache-v2-v26.15.0-upstream-minimal-libnode-
+            ccache-v2-v26.15.0-
 
       - name: Clone pinned Node.js v26.15.0
         run: |
@@ -69,20 +87,19 @@ jobs:
         env:
           CC: "ccache gcc"
           CXX: "ccache g++"
-          CCACHE_MAXSIZE: "4G"
           LDFLAGS: "-Wl,-Map=/tmp/node-src/out/Release/node.map -Wl,--no-keep-memory -Wl,--reduce-memory-overheads"
         run: |
+          mkdir -p "$CCACHE_DIR"
           cd /tmp/node-src
           ccache -z
           python3 ./configure.py --ninja ${{ matrix.flags }}
-          JOBS=$(( $(nproc) > 2 ? $(nproc) - 1 : 1 ))
-          ninja -C out/Release node -j"$JOBS"
+          ninja -C out/Release node -j"$(nproc)"
           ccache -s
 
       - name: Measure sizes, physical elimination & differential compatibility
         run: |
           python3 - << 'PYEOF'
-          import json, os, re, shutil, statistics, subprocess, time
+          import concurrent.futures, json, os, re, shutil, statistics, subprocess, time
           from pathlib import Path
 
           profile = os.environ["PROFILE"]
@@ -122,12 +139,23 @@ jobs:
               stripped_bytes = stripped.stat().st_size
 
               gz = Path(f"/tmp/{tag}.gz")
-              with open(gz, "wb") as f:
-                  subprocess.run(["gzip", "-9", "-c", str(stripped)], stdout=f, check=True)
               br = Path(f"/tmp/{tag}.br")
-              subprocess.run(["brotli", "-q", "11", "-f", "-o", str(br), str(stripped)], check=True)
               zst = Path(f"/tmp/{tag}.zst")
-              subprocess.run(["zstd", "-19", "-f", "-q", "-o", str(zst), str(stripped)], check=True)
+
+              def run_gzip():
+                  with open(gz, "wb") as f:
+                      subprocess.run(["gzip", "-9", "-c", str(stripped)], stdout=f, check=True)
+
+              def run_brotli():
+                  subprocess.run(["brotli", "-q", "11", "-f", "-o", str(br), str(stripped)], check=True)
+
+              def run_zstd():
+                  subprocess.run(["zstd", "-19", "-f", "-q", "-o", str(zst), str(stripped)], check=True)
+
+              with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                  futures = [pool.submit(run_gzip), pool.submit(run_brotli), pool.submit(run_zstd)]
+                  for fut in futures:
+                      fut.result()
 
               sec_out = run_cmd(["size", "-A", str(stripped)]).stdout
               sections = {}
@@ -359,7 +387,7 @@ jobs:
               "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
               "environment": {
                   "os": run_cmd(["bash", "-c", ". /etc/os-release && echo $PRETTY_NAME"]).stdout.strip(),
-                  "gxx": run_cmd(["g++", "--version"]).stdout.splitlines()[0],
+                  "gxx": run_cmd(["g++", "--version"]).stdout.stdout.splitlines()[0] if False else run_cmd(["g++", "--version"]).stdout.splitlines()[0],
                   "ld": run_cmd(["ld", "--version"]).stdout.splitlines()[0],
                   "ninja": run_cmd(["ninja", "--version"]).stdout.strip(),
                   "gzip": run_cmd(["gzip", "--version"]).stdout.splitlines()[0],

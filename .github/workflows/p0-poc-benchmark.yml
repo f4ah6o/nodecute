@@ -2,15 +2,23 @@ name: P0 PoC Benchmark & Physical Elimination
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'patches/**'
-      - '.github/workflows/p0-poc-benchmark.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build-and-measure:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    env:
+      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_MAXSIZE: "4G"
+      CCACHE_COMPRESS: "1"
+      CCACHE_COMPRESSLEVEL: "6"
+      CCACHE_BASEDIR: "/tmp/node-src"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_SLOPPINESS: "pch_defines,time_macros,include_file_mtime,include_file_ctime"
     strategy:
       fail-fast: false
       matrix:
@@ -30,17 +38,17 @@ jobs:
 
       - name: Install build and compression tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build ccache brotli zstd time
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build ccache brotli zstd time
 
       - name: Cache ccache
         uses: actions/cache@v4
         with:
-          path: ~/.ccache
-          key: ccache-v26.15.0-${{ matrix.profile }}-${{ hashFiles('patches/v26.15.0/**') }}
+          path: ${{ runner.temp }}/ccache
+          key: ccache-v2-v26.15.0-${{ matrix.profile }}-${{ hashFiles('patches/v26.15.0/**') }}
           restore-keys: |
-            ccache-v26.15.0-${{ matrix.profile }}-
-            ccache-v26.15.0-
+            ccache-v2-v26.15.0-${{ matrix.profile }}-
+            ccache-v2-v26.15.0-
 
       - name: Clone pinned Node.js v26.15.0
         run: |
@@ -56,11 +64,12 @@ jobs:
 
       - name: Configure and build (amd64 linux, ninja, linker map)
         run: |
+          mkdir -p "$CCACHE_DIR"
           cd /tmp/node-src
-          ccache --max-size=4G
+          ccache -z
           BUILD_START=$(date +%s)
-          CC="ccache gcc" CXX="ccache g++" LDFLAGS="-Wl,-Map=/tmp/node.map" python3 ./configure.py --ninja ${{ matrix.flags }}
-          ninja -C out/Release node
+          CC="ccache gcc" CXX="ccache g++" LDFLAGS="-Wl,-Map=/tmp/node.map -Wl,--no-keep-memory -Wl,--reduce-memory-overheads" python3 ./configure.py --ninja ${{ matrix.flags }}
+          ninja -C out/Release node -j"$(nproc)"
           BUILD_END=$(date +%s)
           echo "BUILD_SECONDS=$((BUILD_END - BUILD_START))" >> "$GITHUB_ENV"
           ccache -s || true
@@ -72,7 +81,7 @@ jobs:
           FLAGS: ${{ matrix.flags }}
         run: |
           python3 - << 'PYEOF'
-          import json, os, pathlib, re, shutil, statistics, subprocess, time
+          import concurrent.futures, json, os, pathlib, re, shutil, statistics, subprocess, time
 
           profile = os.environ["PROFILE"]
           apply_patch = os.environ["APPLY_PATCH"] == "true"
@@ -132,9 +141,13 @@ jobs:
               p = subprocess.run(cmd, stdout=subprocess.PIPE, check=True)
               return len(p.stdout)
 
-          gzip_bytes = compressed_size(["gzip", "-9", "-c", str(stripped_path)])
-          brotli_bytes = compressed_size(["brotli", "-q", "11", "-c", str(stripped_path)])
-          zstd_bytes = compressed_size(["zstd", "-19", "-c", str(stripped_path)])
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+              f_gz = pool.submit(compressed_size, ["gzip", "-9", "-c", str(stripped_path)])
+              f_br = pool.submit(compressed_size, ["brotli", "-q", "11", "-c", str(stripped_path)])
+              f_zst = pool.submit(compressed_size, ["zstd", "-19", "-c", str(stripped_path)])
+              gzip_bytes = f_gz.result()
+              brotli_bytes = f_br.result()
+              zstd_bytes = f_zst.result()
 
           # Section sizes via size -A on stripped binary
           sections = {}

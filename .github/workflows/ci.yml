@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   moonbit:
     runs-on: ubuntu-latest
@@ -15,10 +19,19 @@ jobs:
         with:
           node-version: "26.15.0"
 
+      - name: Cache MoonBit toolchain
+        id: cache-moon
+        uses: actions/cache@v4
+        with:
+          path: ~/.moon
+          key: moonbit-${{ runner.os }}-v1
+
       - name: Install MoonBit
-        run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+        if: steps.cache-moon.outputs.cache-hit != 'true'
+        run: curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+
+      - name: Add MoonBit to PATH
+        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
       - name: Check and test (native + js)
         run: |
@@ -29,15 +42,18 @@ jobs:
 
       - name: Smoke test cute CLI
         run: |
-          moon run --target native cmd/cute -- list
-          moon run --target native cmd/cute -- modules
-          moon run --target native cmd/cute -- inspect cute-p1-minimal
-          moon run --target native cmd/cute -- inspect cute-moonbit-libnode
-          moon run --target native cmd/cute -- plan cute-p1-minimal
-          moon run --target native cmd/cute -- plan cute-p1-libnode
-          moon run --target native cmd/cute -- plan cute-moonbit-libnode
-          moon run --target native cmd/cute -- plan-toml "$(cat profiles/cute-p1-libnode.toml)"
-          moon run --target native cmd/cute -- plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
+          moon build --target native cmd/cute
+          CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
+          test -n "$CUTE_BIN"
+          "$CUTE_BIN" list
+          "$CUTE_BIN" modules
+          "$CUTE_BIN" inspect cute-p1-minimal
+          "$CUTE_BIN" inspect cute-moonbit-libnode
+          "$CUTE_BIN" plan cute-p1-minimal
+          "$CUTE_BIN" plan cute-p1-libnode
+          "$CUTE_BIN" plan cute-moonbit-libnode
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-p1-libnode.toml)"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
 
       - name: Build & differentially verify MoonBit replacement modules
         run: |
@@ -52,11 +68,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ninja & MoonBit
+      - name: Cache MoonBit toolchain
+        id: cache-moon
+        uses: actions/cache@v4
+        with:
+          path: ~/.moon
+          key: moonbit-${{ runner.os }}-v1
+
+      - name: Install MoonBit
+        if: steps.cache-moon.outputs.cache-hit != 'true'
+        run: curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+
+      - name: Add MoonBit to PATH
+        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install ninja
         run: |
-          sudo apt-get update && sudo apt-get install -y ninja-build
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          if ! command -v ninja >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ninja-build
+          fi
 
       - name: Build MoonBit replacement modules for js2c override check
         run: |
