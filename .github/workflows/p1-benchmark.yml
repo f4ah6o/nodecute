@@ -387,7 +387,7 @@ jobs:
               "upstream_commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
               "environment": {
                   "os": run_cmd(["bash", "-c", ". /etc/os-release && echo $PRETTY_NAME"]).stdout.strip(),
-                  "gxx": run_cmd(["g++", "--version"]).stdout.stdout.splitlines()[0] if False else run_cmd(["g++", "--version"]).stdout.splitlines()[0],
+                  "gxx": run_cmd(["g++", "--version"]).stdout.splitlines()[0],
                   "ld": run_cmd(["ld", "--version"]).stdout.splitlines()[0],
                   "ninja": run_cmd(["ninja", "--version"]).stdout.strip(),
                   "gzip": run_cmd(["gzip", "--version"]).stdout.splitlines()[0],
