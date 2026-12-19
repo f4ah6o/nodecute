@@ -87,6 +87,15 @@ pub fn v26_15_0_replacements() -> ReplaceRegistry {
           "unescapeBuffer",
         ],
       },
+      {
+        id: "string_decoder",
+        upstream_lib_path: "lib/string_decoder.js",
+        moonbit_package: "modules/string_decoder",
+        artifact_path: "dist/modules/string_decoder.js",
+        capability: "core",
+        summary: "Streaming multi-byte Buffer-to-String decoder (StringDecoder: utf8, utf16le, base64, base64url, latin1, ascii, hex)",
+        exports: ["StringDecoder"],
+      },
     ],
   }
 }

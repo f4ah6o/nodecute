@@ -20,12 +20,13 @@ A customizable, lightweight Node.js runtime builder. Bundlers tree-shake your ap
 | `punycode` | `lib/punycode.js` | `modules/punycode` | Unit tests (`native` + `js`) & differential vs `node:punycode` |
 | `querystring` | `lib/querystring.js` | `modules/querystring` | Unit tests (`native` + `js`) & differential vs `node:querystring` |
 | `path` | `lib/path.js` | `modules/path` | Unit tests (`native` + `js`) & differential vs `node:path` |
+| `string_decoder` | `lib/string_decoder.js` | `modules/string_decoder` | Unit tests (`native` + `js`) & differential vs `node:string_decoder` |
 
 Declare replacements in any `cute.toml` profile (see [`profiles/cute-moonbit-libnode.toml`](profiles/cute-moonbit-libnode.toml)):
 
 ```toml
 [modules]
-replace = ["path", "punycode", "querystring"]
+replace = ["path", "punycode", "querystring", "string_decoder"]
 ```
 
 ```bash
@@ -92,7 +93,7 @@ moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
 ## Repository Layout
 
 - `core/` — Pure MoonBit `cute.toml` parser, capability registry, MoonBit module replacement registry (`core/replace`), dependency graph, resolver, and deterministic JSON Build Plan / Lockfile v1 planner (`native` + `js`)
-- `modules/` — Pure MoonBit drop-in Node.js built-in module implementations (`modules/punycode`, `modules/querystring`, `modules/path`) compiled via `moon build --target js --release`
+- `modules/` — Pure MoonBit drop-in Node.js built-in module implementations (`modules/punycode`, `modules/querystring`, `modules/path`, `modules/string_decoder`) compiled via `moon build --target js --release`
 - `scripts/` — Pure MoonBit build & differential verification tooling (`scripts/build_moonbit_modules.mbtx`)
 - `cmd/cute/` — `cute` CLI entrypoint (`list`, `modules`, `inspect`, `plan`, `plan-toml`)
 - `upstream/v26.15.0/` — Machine-readable inventories, `bootstrap_audit.json`, `pin.json`, and P0 final report (`p0_findings.md`)

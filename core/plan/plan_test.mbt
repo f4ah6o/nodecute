@@ -126,13 +126,16 @@ test "cute-moonbit-libnode lowers per-module MoonBit replacements with 0004 patc
     "patches/v26.15.0/0003-without-zstd-brotli.patch",
     "patches/v26.15.0/0004-js2c-override-file.patch",
   ])
-  assert_eq(plan.moonbit_replacements.length(), 3)
+  assert_eq(plan.moonbit_replacements.length(), 4)
   assert_eq(plan.moonbit_replacements[0].module_id, "path")
   assert_eq(plan.moonbit_replacements[0].upstream_path, "lib/path.js")
   assert_eq(plan.moonbit_replacements[1].module_id, "punycode")
   assert_eq(plan.moonbit_replacements[2].module_id, "querystring")
+  assert_eq(plan.moonbit_replacements[3].module_id, "string_decoder")
+  assert_eq(plan.moonbit_replacements[3].upstream_path, "lib/string_decoder.js")
   let json_out = plan.to_json_string()
   assert_true(json_out.contains("\"moonbit_replacements\""))
   assert_true(json_out.contains("\"modules/punycode\""))
   assert_true(json_out.contains("\"dist/modules/querystring.js\""))
+  assert_true(json_out.contains("\"modules/string_decoder\""))
 }

@@ -4,7 +4,7 @@
 test "v26.15.0 replacement registry contains verified MoonBit modules" {
   let reg = @replace.v26_15_0_replacements()
   assert_eq(reg.upstream_tag, "v26.15.0")
-  assert_eq(reg.all_ids(), ["path", "punycode", "querystring"])
+  assert_eq(reg.all_ids(), ["path", "punycode", "querystring", "string_decoder"])
   for id in reg.all_ids() {
     match reg.find(id) {
       Some(m) => {
