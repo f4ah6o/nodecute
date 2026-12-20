@@ -104,14 +104,22 @@ fn querystring_adapter() -> String {
     #|  const maxKeys = options && typeof options.maxKeys === 'number' ? options.maxKeys : 1000;
     #|  const decodeFn = options && typeof options.decodeURIComponent === 'function' ? options.decodeURIComponent : null;
     #|  if (decodeFn) {
+    #|    const decodeCustom = (str) => {
+    #|      const replaced = str.replace(/\+/g, '%20');
+    #|      try {
+    #|        return decodeFn(replaced);
+    #|      } catch {
+    #|        return unescape(replaced, true);
+    #|      }
+    #|    };
     #|    const parts = qs.split(effectiveSep);
     #|    const limit = maxKeys > 0 ? Math.min(parts.length, maxKeys) : parts.length;
     #|    for (let i = 0; i < limit; i++) {
     #|      const p = parts[i];
     #|      if (!p) continue;
     #|      const idx = p.indexOf(effectiveEq);
-    #|      const k = decodeFn(idx >= 0 ? p.slice(0, idx) : p);
-    #|      const v = idx >= 0 ? decodeFn(p.slice(idx + effectiveEq.length)) : '';
+    #|      const k = decodeCustom(idx >= 0 ? p.slice(0, idx) : p);
+    #|      const v = idx >= 0 ? decodeCustom(p.slice(idx + effectiveEq.length)) : '';
     #|      if (obj[k] === undefined) obj[k] = v;
     #|      else if (Array.isArray(obj[k])) obj[k].push(v);
     #|      else obj[k] = [obj[k], v];
@@ -131,6 +139,7 @@ fn querystring_adapter() -> String {
     #|function stringifyPrimitive(v) {
     #|  if (typeof v === 'string') return v;
     #|  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    #|  if (typeof v === 'bigint') return '' + v;
     #|  if (typeof v === 'boolean') return v ? 'true' : 'false';
     #|  return '';
     #|}
@@ -350,6 +359,24 @@ fn differential_verify_script() -> String {
     #|assert.deepEqual(Object.assign({}, mbtQs.parse('q=foo+bar%20baz')), Object.assign({}, nodeQs.parse('q=foo+bar%20baz')));
     #|assert.deepEqual(Object.assign({}, mbtQs.parse('k1:v1;k2:v2', ';', ':')), Object.assign({}, nodeQs.parse('k1:v1;k2:v2', ';', ':')));
     #|assert.equal(mbtQs.stringify({ foo: 'bar', baz: ['qux', 'quux'], corge: '' }), nodeQs.stringify({ foo: 'bar', baz: ['qux', 'quux'], corge: '' }));
+    #|// Custom decodeURIComponent/encodeURIComponent + BigInt parity with Node v26.15.0
+    #|assert.deepEqual(
+    #|  Object.assign({}, mbtQs.parse('a+b=x+y', '&', '=', { decodeURIComponent: s => s })),
+    #|  Object.assign({}, nodeQs.parse('a+b=x+y', '&', '=', { decodeURIComponent: s => s })),
+    #|);
+    #|assert.deepEqual(
+    #|  Object.assign({}, mbtQs.parse('q=%ZZ', '&', '=', { decodeURIComponent })),
+    #|  Object.assign({}, nodeQs.parse('q=%ZZ', '&', '=', { decodeURIComponent })),
+    #|);
+    #|assert.deepEqual(
+    #|  Object.assign({}, mbtQs.parse('q=a+b%ZZ', '&', '=', { decodeURIComponent })),
+    #|  Object.assign({}, nodeQs.parse('q=a+b%ZZ', '&', '=', { decodeURIComponent })),
+    #|);
+    #|assert.equal(
+    #|  mbtQs.stringify({ x: 42n }, '&', '=', { encodeURIComponent }),
+    #|  nodeQs.stringify({ x: 42n }, '&', '=', { encodeURIComponent }),
+    #|);
+    #|assert.equal(mbtQs.stringify({ x: 42n }), nodeQs.stringify({ x: 42n }));
     #|
     #|// 3. Differential path.posix
     #|for (const p of ['/foo/bar//baz/asdf/quux/..', 'foo/bar/../baz/', '', '/', '/a/b/c.tar.gz', '.hidden', '..', '/..']) {
