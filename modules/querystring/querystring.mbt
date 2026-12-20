@@ -1,7 +1,8 @@
 ///|
 /// Pure MoonBit implementation of Node.js `node:querystring`.
 /// Implements percent-encoding/decoding, `+` space handling, custom separators,
-/// maxKeys limits, and JSON pair serialization for zero-overhead JS interop.
+/// maxKeys limits, and JSON pair serialization without relying on JS Web globals
+/// (`TextEncoder` / `TextDecoder`), so it is safe during Node.js early bootstrap.
 
 fn is_no_escape(b : Int) -> Bool {
   // Matches Node.js querystring.escape noEscape table:
@@ -43,13 +44,114 @@ fn hex_val(b : Int) -> Int {
 }
 
 ///|
+/// Pure MoonBit UTF-8 encoder (avoids `moonbitlang/core/encoding/utf8` which
+/// emits top-level `new TextEncoder()` under `--target js`).
+fn utf8_encode(str : String) -> Array[Int] {
+  let out : Array[Int] = []
+  for c in str {
+    let cp = c.to_int()
+    if cp < 0x80 {
+      out.push(cp)
+    } else if cp < 0x800 {
+      out.push(0xC0 | (cp >> 6))
+      out.push(0x80 | (cp & 0x3F))
+    } else if cp < 0x10000 {
+      out.push(0xE0 | (cp >> 12))
+      out.push(0x80 | ((cp >> 6) & 0x3F))
+      out.push(0x80 | (cp & 0x3F))
+    } else {
+      out.push(0xF0 | (cp >> 18))
+      out.push(0x80 | ((cp >> 12) & 0x3F))
+      out.push(0x80 | ((cp >> 6) & 0x3F))
+      out.push(0x80 | (cp & 0x3F))
+    }
+  }
+  out
+}
+
+///|
+/// Pure MoonBit RFC 3629 / WHATWG lossy UTF-8 decoder (avoids `new TextDecoder()`).
+fn utf8_decode_lossy(bytes : Array[Int]) -> String {
+  let buf = StringBuilder()
+  let len = bytes.length()
+  let mut i = 0
+  while i < len {
+    let b0 = bytes[i] & 0xFF
+    if b0 < 0x80 {
+      buf.write_char(Int::unsafe_to_char(b0))
+      i += 1
+    } else if b0 >= 0xC2 && b0 <= 0xDF {
+      if i + 1 < len {
+        let b1 = bytes[i + 1] & 0xFF
+        if b1 >= 0x80 && b1 <= 0xBF {
+          let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+          buf.write_char(Int::unsafe_to_char(cp))
+          i += 2
+          continue
+        }
+      }
+      buf.write_char(Int::unsafe_to_char(0xFFFD))
+      i += 1
+    } else if b0 >= 0xE0 && b0 <= 0xEF {
+      if i + 2 < len {
+        let b1 = bytes[i + 1] & 0xFF
+        let b2 = bytes[i + 2] & 0xFF
+        let b1_ok = if b0 == 0xE0 {
+          b1 >= 0xA0 && b1 <= 0xBF
+        } else if b0 == 0xED {
+          b1 >= 0x80 && b1 <= 0x9F
+        } else {
+          b1 >= 0x80 && b1 <= 0xBF
+        }
+        if b1_ok && b2 >= 0x80 && b2 <= 0xBF {
+          let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+          buf.write_char(Int::unsafe_to_char(cp))
+          i += 3
+          continue
+        }
+      }
+      buf.write_char(Int::unsafe_to_char(0xFFFD))
+      i += 1
+    } else if b0 >= 0xF0 && b0 <= 0xF4 {
+      if i + 3 < len {
+        let b1 = bytes[i + 1] & 0xFF
+        let b2 = bytes[i + 2] & 0xFF
+        let b3 = bytes[i + 3] & 0xFF
+        let b1_ok = if b0 == 0xF0 {
+          b1 >= 0x90 && b1 <= 0xBF
+        } else if b0 == 0xF4 {
+          b1 >= 0x80 && b1 <= 0x8F
+        } else {
+          b1 >= 0x80 && b1 <= 0xBF
+        }
+        if b1_ok && b2 >= 0x80 && b2 <= 0xBF && b3 >= 0x80 && b3 <= 0xBF {
+          let cp = ((b0 & 0x07) << 18) |
+            ((b1 & 0x3F) << 12) |
+            ((b2 & 0x3F) << 6) |
+            (b3 & 0x3F)
+          buf.write_char(Int::unsafe_to_char(cp))
+          i += 4
+          continue
+        }
+      }
+      buf.write_char(Int::unsafe_to_char(0xFFFD))
+      i += 1
+    } else {
+      buf.write_char(Int::unsafe_to_char(0xFFFD))
+      i += 1
+    }
+  }
+  buf.to_string()
+}
+
+///|
 /// Percent-encode a string using Node.js `querystring.escape` rules (UTF-8).
 #export_name("escape")
 pub fn escape(str : String) -> String {
-  let bytes = @utf8.encode(str)
+  let bytes = utf8_encode(str)
   let buf = StringBuilder()
   for i = 0; i < bytes.length(); i = i + 1 {
-    let b = bytes[i].to_int()
+    let b = bytes[i]
     if is_no_escape(b) {
       buf.write_char(Int::unsafe_to_char(b))
     } else {
@@ -62,41 +164,57 @@ pub fn escape(str : String) -> String {
 }
 
 ///|
-/// Decode a percent-encoded string (treating `+` as space) into raw bytes.
-pub fn unescape_bytes(str : String, decode_spaces : Bool) -> Bytes {
-  let raw = @utf8.encode(str)
+fn unescape_bytes_int(str : String, decode_spaces : Bool) -> Array[Int] {
+  let raw = utf8_encode(str)
   let len = raw.length()
-  let out : Array[Byte] = []
+  let out : Array[Int] = []
   let mut i = 0
   while i < len {
-    let b = raw[i].to_int()
+    let b = raw[i]
     if decode_spaces && b == 0x2B {
-      out.push(b' ')
+      out.push(0x20)
       i += 1
     } else if b == 0x25 && i + 2 < len {
-      let hi = hex_val(raw[i + 1].to_int())
-      let lo = hex_val(raw[i + 2].to_int())
+      let hi = hex_val(raw[i + 1])
+      let lo = hex_val(raw[i + 2])
       if hi >= 0 && lo >= 0 {
-        out.push(((hi << 4) | lo).to_byte())
+        out.push((hi << 4) | lo)
         i += 3
       } else {
-        out.push(raw[i])
+        out.push(b)
         i += 1
       }
     } else {
-      out.push(raw[i])
+      out.push(b)
       i += 1
     }
   }
+  out
+}
+
+///|
+/// Decode a percent-encoded string (treating `+` as space) into raw bytes.
+pub fn unescape_bytes(str : String, decode_spaces : Bool) -> Bytes {
+  let ints = unescape_bytes_int(str, decode_spaces)
+  let out : Array[Byte] = []
+  for b in ints {
+    out.push(b.to_byte())
+  }
   Bytes::from_array(out)
+}
+
+///|
+/// JS interop export returning raw decoded byte values (`0..255`) for `unescapeBuffer`.
+#export_name("unescapeBytes")
+pub fn unescape_bytes_js(str : String, decode_spaces : Bool) -> FixedArray[Int] {
+  FixedArray::from_array(unescape_bytes_int(str, decode_spaces))
 }
 
 ///|
 /// Decode a percent-encoded query string component (with `+` -> space).
 #export_name("unescape")
 pub fn unescape(str : String) -> String {
-  let bytes = unescape_bytes(str, true)
-  @utf8.decode_lossy(bytes)
+  utf8_decode_lossy(unescape_bytes_int(str, true))
 }
 
 ///|

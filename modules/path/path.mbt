@@ -1,317 +1,283 @@
-///|
-/// Pure MoonBit implementation of POSIX path algorithms for Node.js `node:path`.
-/// Compiles cleanly on both `--target native` and `--target js` (CJS).
+// Adapted from f4ah6o/node.mbt src/path/path.mbt (commit b9b8969dbb70d8715d2d7fe65d807377edcba29e, MIT). See NOTICE.
 
-fn to_chars(s : String) -> Array[Char] {
-  let out : Array[Char] = []
-  for c in s {
-    out.push(c)
+///|
+fn sep(windows : Bool) -> String {
+  if windows {
+    "\\"
+  } else {
+    "/"
   }
-  out
 }
 
 ///|
-fn slice_str(chars : Array[Char], start : Int, end : Int) -> String {
-  let buf = StringBuilder()
-  let mut i = start
-  while i < end && i < chars.length() {
-    buf.write_char(chars[i])
-    i += 1
-  }
-  buf.to_string()
+fn at_sep(path : String, i : Int32, windows : Bool) -> Bool {
+  i >= 0 && i < path.length() && (path[i] == 47 || (windows && path[i] == 92))
 }
 
 ///|
-/// Determine whether a POSIX path is absolute.
-#export_name("posixIsAbsolute")
-pub fn posix_is_absolute(path : String) -> Bool {
-  path.has_prefix("/")
+fn drive(path : String) -> Bool {
+  path.length() > 1 &&
+  path[1] == 58 &&
+  ((path[0] >= 65 && path[0] <= 90) || (path[0] >= 97 && path[0] <= 122))
 }
 
 ///|
-/// Normalize a POSIX path, resolving `..` and `.` segments and collapsing slashes.
-#export_name("posixNormalize")
-pub fn posix_normalize(path : String) -> String {
-  if path.length() == 0 {
-    return "."
-  }
-  let is_abs = path.has_prefix("/")
-  let trailing_sep = path.has_suffix("/")
+fn absolute(path : String, windows : Bool) -> Bool {
+  at_sep(path, 0, windows) || (windows && drive(path) && at_sep(path, 2, true))
+}
 
+///|
+fn slashes(path : String, windows : Bool) -> String {
+  if windows {
+    path.replace_all(old="/", new="\\")
+  } else {
+    path
+  }
+}
+
+///|
+/// Array of segments, independent of the root/device. Preserve leading ".."
+/// only in relative paths, including drive-relative paths such as "C:..".
+fn reduce_segments(path : String, rooted : Bool, windows : Bool) -> String {
   let segments : Array[String] = []
-  for part in path.split("/") {
-    let seg = part.to_owned()
-    if seg.length() == 0 || seg == "." {
+  let separator = sep(windows)
+  for part in slashes(path, windows).split(separator) {
+    if part.is_empty() || part == "." {
       continue
-    } else if seg == ".." {
-      if segments.length() > 0 && segments[segments.length() - 1] != ".." {
-        let _ = segments.pop()
-      } else if !is_abs {
+    }
+    if part == ".." {
+      if !segments.is_empty() && segments[segments.length() - 1] != ".." {
+        ignore(segments.pop())
+      } else if !rooted {
         segments.push("..")
       }
     } else {
-      segments.push(seg)
+      segments.push(part.to_owned())
     }
   }
-
-  let mut res = segments.join("/")
-  if res.length() == 0 {
-    if is_abs {
-      return "/"
-    }
-    if trailing_sep {
-      return "./"
-    }
-    return "."
-  }
-  if trailing_sep {
-    res = res + "/"
-  }
-  if is_abs {
-    "/" + res
-  } else {
-    res
-  }
+  segments.join(separator)
 }
 
 ///|
-/// Join an array of POSIX path segments and normalize the result.
-pub fn posix_join(parts : Array[String]) -> String {
-  let non_empty : Array[String] = []
-  for p in parts {
-    if p.length() > 0 {
-      non_empty.push(p)
-    }
+fn normalize(path : String, windows : Bool) -> String {
+  if windows {
+    return win_normalize(path)
   }
-  if non_empty.length() == 0 {
-    return "."
-  }
-  posix_normalize(non_empty.join("/"))
-}
-
-///|
-/// Resolve a sequence of POSIX paths from right to left against `cwd`.
-pub fn posix_resolve(parts : Array[String], cwd : String) -> String {
-  let mut resolved = ""
-  let mut resolved_abs = false
-  let mut i = parts.length() - 1
-  while i >= 0 && !resolved_abs {
-    let p = parts[i]
-    if p.length() > 0 {
-      if resolved.length() == 0 {
-        resolved = p
-      } else {
-        resolved = p + "/" + resolved
-      }
-      resolved_abs = p.has_prefix("/")
-    }
-    i -= 1
-  }
-  if !resolved_abs {
-    if resolved.length() == 0 {
-      resolved = cwd
-    } else {
-      resolved = cwd + "/" + resolved
-    }
-    resolved_abs = cwd.has_prefix("/")
-  }
-  let norm = posix_normalize(resolved)
-  if norm.length() > 1 && norm.has_suffix("/") {
-    let chars = to_chars(norm)
-    slice_str(chars, 0, chars.length() - 1)
-  } else if norm == "." && resolved_abs {
-    "/"
-  } else {
-    norm
-  }
-}
-
-///|
-/// Return the directory name of a POSIX path.
-#export_name("posixDirname")
-pub fn posix_dirname(path : String) -> String {
-  let chars = to_chars(path)
-  let len = chars.length()
-  if len == 0 {
-    return "."
-  }
-  let has_root = chars[0] == '/'
-  let mut end = -1
-  let mut matched_slash = true
-  let mut i = len - 1
-  while i >= 1 {
-    if chars[i] == '/' {
-      if !matched_slash {
-        end = i
-        break
-      }
-    } else {
-      matched_slash = false
-    }
-    i -= 1
-  }
-  if end == -1 {
-    if has_root {
+  let rooted = absolute(path, false)
+  let trailing = path.has_suffix("/")
+  let tail = reduce_segments(path, rooted, false)
+  if tail == "" {
+    if rooted {
       "/"
+    } else if trailing {
+      "./"
     } else {
       "."
     }
-  } else if has_root && end == 1 {
-    "//"
   } else {
-    slice_str(chars, 0, end)
+    (if rooted { "/" } else { "" }) + tail + (if trailing { "/" } else { "" })
   }
 }
 
 ///|
-/// Return the last portion of a POSIX path, optionally stripping `suffix`.
-#export_name("posixBasename")
-pub fn posix_basename(path : String, suffix : String) -> String {
-  let chars = to_chars(path)
-  let len = chars.length()
-  if len == 0 {
-    return ""
+fn join(parts : FixedArray[String], windows : Bool) -> String {
+  let used : Array[String] = []
+  for part in parts {
+    if part != "" {
+      used.push(part)
+    }
   }
-  let mut end = len
-  while end > 0 && chars[end - 1] == '/' {
-    end -= 1
+  if used.is_empty() {
+    return "."
   }
-  if end == 0 {
-    return ""
-  }
-  let mut start = end
-  while start > 0 && chars[start - 1] != '/' {
-    start -= 1
-  }
-  let base = slice_str(chars, start, end)
-  if suffix.length() > 0 && base.has_suffix(suffix) && base.length() >= suffix.length() {
-    let bchars = to_chars(base)
-    slice_str(bchars, 0, bchars.length() - suffix.length())
+  let joined = used.join(sep(windows))
+  if windows {
+    win_join(joined, used[0])
   } else {
-    base
+    normalize(joined, false)
   }
 }
 
 ///|
-/// Return the extension of a POSIX path (from the last `.` to end of basename).
-#export_name("posixExtname")
-pub fn posix_extname(path : String) -> String {
-  let base = posix_basename(path, "")
-  let chars = to_chars(base)
-  let len = chars.length()
-  if len <= 1 {
-    return ""
-  }
-  let mut last_dot = -1
-  for i = len - 1; i >= 0; i = i - 1 {
-    if chars[i] == '.' {
-      last_dot = i
+/// Access arguments on demand. Node stops inspecting (and validating) them
+/// once the path is absolute and, on Win32, the drive is known.
+fn resolve(
+  count : Int32,
+  arg : (Int32) -> String,
+  cwd : (String) -> String,
+  windows : Bool,
+) -> String {
+  let mut device = ""
+  let mut rooted = false
+  let parts : Array[String] = []
+  for i = count - 1; i >= -1; i = i - 1 {
+    let path = if i < 0 { cwd(device) } else { arg(i) }
+    if path == "" {
+      continue
+    }
+    let root = get_root(path, windows)
+    if root.device != "" {
+      if device != "" && fold(root.device) != fold(device) {
+        continue
+      }
+      if device == "" {
+        device = root.device
+      }
+    }
+    if !rooted {
+      parts.push(path[root.offset:].to_owned())
+      rooted = root.absolute
+    }
+    if rooted && (!windows || device != "") {
       break
     }
   }
-  if last_dot <= 0 {
-    return ""
+  let separator = sep(windows)
+  parts.rev_in_place()
+  let tail = reduce_segments(parts.join(separator), rooted, windows)
+  if rooted {
+    device + separator + tail
+  } else if device == "" && tail == "" {
+    "."
+  } else {
+    device + tail
   }
-  // Ignore leading dot-only names like ".."
-  let mut all_dots = true
-  for i = 0; i < last_dot; i = i + 1 {
-    if chars[i] != '.' {
-      all_dots = false
-      break
-    }
-  }
-  if all_dots && last_dot == 1 && chars[0] == '.' && len == 2 {
-    return ""
-  }
-  slice_str(chars, last_dot, len)
 }
 
 ///|
-/// Compute the relative POSIX path from `from` to `to` (both normalized against `cwd`).
-#export_name("posixRelative")
-pub fn posix_relative(from : String, to : String, cwd : String) -> String {
-  let abs_from = posix_resolve([from], cwd)
-  let abs_to = posix_resolve([to], cwd)
-  if abs_from == abs_to {
-    return ""
+fn relative(from : String, to : String, windows : Bool) -> String {
+  if windows && win_relative(from, to) is Some(rel) {
+    return rel
   }
-  let from_parts : Array[String] = []
-  for p in abs_from.split("/") {
-    let s = p.to_owned()
-    if s.length() > 0 {
-      from_parts.push(s)
-    }
-  }
-  let to_parts : Array[String] = []
-  for p in abs_to.split("/") {
-    let s = p.to_owned()
-    if s.length() > 0 {
-      to_parts.push(s)
-    }
-  }
-  let min_len = if from_parts.length() < to_parts.length() {
-    from_parts.length()
-  } else {
-    to_parts.length()
-  }
+  let separator = sep(windows)
+  let left = from.split(separator).filter(s => !s.is_empty()).to_array()
+  let right = to.split(separator).filter(s => !s.is_empty()).to_array()
   let mut common = 0
-  while common < min_len && from_parts[common] == to_parts[common] {
+  while common < left.length() && common < right.length() {
+    if windows {
+      if fold(left[common].to_owned()) != fold(right[common].to_owned()) {
+        break
+      }
+    } else if left[common] != right[common] {
+      break
+    }
     common += 1
   }
-  let out : Array[String] = []
-  for _i = common; _i < from_parts.length(); _i = _i + 1 {
-    out.push("..")
+  if windows && common == 0 && !left.is_empty() && !right.is_empty() {
+    return to
   }
-  for j = common; j < to_parts.length(); j = j + 1 {
-    out.push(to_parts[j])
+  let result : Array[String] = []
+  for i = common; i < left.length(); i = i + 1 {
+    result.push("..")
   }
-  out.join("/")
+  for i = common; i < right.length(); i = i + 1 {
+    result.push(right[i].to_owned())
+  }
+  result.join(separator)
 }
 
 ///|
-/// JS interop entrypoint: join a JSON array of path segments.
-#export_name("posixJoinJson")
-pub fn posix_join_json(parts_json : String) -> String {
-  let parsed = try {
-    @json.parse(parts_json)
-  } catch {
-    _ => return "."
+fn last_segment(path : String, start : Int32, windows : Bool) -> (Int32, Int32) {
+  let mut end = path.length()
+  while end > start && at_sep(path, end - 1, windows) {
+    end -= 1
   }
-  match parsed {
-    Array(items) => {
-      let parts : Array[String] = []
-      for item in items {
-        match item {
-          String(s) => parts.push(s)
-          _ => ()
-        }
-      }
-      posix_join(parts)
+  let mut i = end
+  while i > start && !at_sep(path, i - 1, windows) {
+    i -= 1
+  }
+  (i, end)
+}
+
+///|
+fn dirname(path : String, windows : Bool) -> String {
+  let offset = get_root(path, windows).parse_offset
+  let (start, _) = last_segment(path, offset, windows)
+  if start == offset {
+    if offset == 0 {
+      "."
+    } else {
+      path[:offset].to_owned()
     }
-    _ => "."
+  } else if !windows && start == 2 && offset == 1 {
+    "//"
+  } else {
+    path[:start - 1].to_owned()
   }
 }
 
 ///|
-/// JS interop entrypoint: resolve a JSON array of path segments against `cwd`.
-#export_name("posixResolveJson")
-pub fn posix_resolve_json(parts_json : String, cwd : String) -> String {
-  let parsed = try {
-    @json.parse(parts_json)
-  } catch {
-    _ => return posix_resolve([], cwd)
+fn basename(path : String, suffix : String, windows : Bool) -> String {
+  let offset = if windows && drive(path) { 2 } else { 0 }
+  let (start, end) = last_segment(path, offset, windows)
+  let base = path[start:end].to_owned()
+  if suffix == "" || suffix.length() > path.length() {
+    return base
   }
-  match parsed {
-    Array(items) => {
-      let parts : Array[String] = []
-      for item in items {
-        match item {
-          String(s) => parts.push(s)
-          _ => ()
-        }
-      }
-      posix_resolve(parts, cwd)
-    }
-    _ => posix_resolve([], cwd)
+  if suffix == path {
+    return ""
+  }
+  if suffix.length() < base.length() && base.has_suffix(suffix) {
+    return path[start:end - suffix.length()].to_owned()
+  }
+  if suffix.length() > base.length() && suffix.has_suffix(base) {
+    // A suffix ending in the entire component can leave trailing separators.
+    return path[start:].to_owned()
+  }
+  base
+}
+
+///|
+fn extension(base : String) -> String {
+  if base == ".." {
+    return ""
+  }
+  match base.rev_find(".") {
+    Some(i) if i > 0 => base[i:].to_owned()
+    _ => ""
+  }
+}
+
+///|
+fn extname(path : String, windows : Bool) -> String {
+  extension(basename(path, "", windows))
+}
+
+///|
+fn parse(path : String, windows : Bool) -> FixedArray[String] {
+  let offset = get_root(path, windows).parse_offset
+  let root = path[:offset].to_owned()
+  let (start, end) = last_segment(path, offset, windows)
+  let dir = if start > offset { path[:start - 1].to_owned() } else { root }
+  let base = path[start:end].to_owned()
+  // POSIX parse counts the leading slash when determining the extension of "/..".
+  let ext = if !windows && start == 1 && base == ".." {
+    "."
+  } else {
+    extension(base)
+  }
+  [root, dir, base, ext, base[:base.length() - ext.length()].to_owned()]
+}
+
+///|
+fn format(
+  dir : String,
+  is_root : Bool,
+  base : String,
+  name : String,
+  ext : String,
+  windows : Bool,
+) -> String {
+  let filename = if base != "" {
+    base
+  } else if ext == "" || ext.has_prefix(".") {
+    name + ext
+  } else {
+    name + "." + ext
+  }
+  if dir == "" || is_root {
+    dir + filename
+  } else {
+    dir + sep(windows) + filename
   }
 }
