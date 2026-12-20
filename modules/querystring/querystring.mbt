@@ -193,6 +193,37 @@ fn unescape_bytes_int(str : String, decode_spaces : Bool) -> Array[Int] {
 }
 
 ///|
+/// Node.js `querystring.unescapeBuffer(s, decodeSpaces)` operates on UTF-16
+/// code units, decoding `%XX` hex pairs and `+` (when `decodeSpaces`) and
+/// storing each literal code unit truncated to its low 8 bits (`c & 0xFF`).
+fn unescape_buffer_units(str : String, decode_spaces : Bool) -> Array[Int] {
+  let len = str.length()
+  let out : Array[Int] = []
+  let mut i = 0
+  while i < len {
+    let c = str[i].to_int()
+    if decode_spaces && c == 0x2B {
+      out.push(0x20)
+      i += 1
+    } else if c == 0x25 && i + 2 < len {
+      let hi = hex_val(str[i + 1].to_int())
+      let lo = hex_val(str[i + 2].to_int())
+      if hi >= 0 && lo >= 0 {
+        out.push((hi << 4) | lo)
+        i += 3
+      } else {
+        out.push(c & 0xFF)
+        i += 1
+      }
+    } else {
+      out.push(c & 0xFF)
+      i += 1
+    }
+  }
+  out
+}
+
+///|
 /// Decode a percent-encoded string (treating `+` as space) into raw bytes.
 pub fn unescape_bytes(str : String, decode_spaces : Bool) -> Bytes {
   let ints = unescape_bytes_int(str, decode_spaces)
@@ -204,10 +235,11 @@ pub fn unescape_bytes(str : String, decode_spaces : Bool) -> Bytes {
 }
 
 ///|
-/// JS interop export returning raw decoded byte values (`0..255`) for `unescapeBuffer`.
+/// JS interop export returning raw decoded byte values (`0..255`) matching
+/// Node.js `querystring.unescapeBuffer`.
 #export_name("unescapeBytes")
 pub fn unescape_bytes_js(str : String, decode_spaces : Bool) -> FixedArray[Int] {
-  FixedArray::from_array(unescape_bytes_int(str, decode_spaces))
+  FixedArray::from_array(unescape_buffer_units(str, decode_spaces))
 }
 
 ///|
