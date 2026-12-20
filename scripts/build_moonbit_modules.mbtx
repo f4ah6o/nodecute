@@ -84,7 +84,12 @@ fn querystring_adapter() -> String {
     #|  return __mbt_exports.escape(String(str));
     #|}
     #|function unescape(str, decodeSpaces) {
-    #|  return __mbt_exports.unescape(String(str), Boolean(decodeSpaces));
+    #|  const s = String(str);
+    #|  try {
+    #|    return decodeURIComponent(s);
+    #|  } catch {
+    #|    return __mbt_exports.unescape(s, Boolean(decodeSpaces));
+    #|  }
     #|}
     #|function unescapeBuffer(str, decodeSpaces) {
     #|  const bytes = __mbt_exports.unescapeBytes(String(str), Boolean(decodeSpaces));
