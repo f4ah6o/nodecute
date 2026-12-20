@@ -83,8 +83,8 @@ fn querystring_adapter() -> String {
     #|function escape(str) {
     #|  return __mbt_exports.escape(String(str));
     #|}
-    #|function unescape(str) {
-    #|  return __mbt_exports.unescape(String(str));
+    #|function unescape(str, decodeSpaces) {
+    #|  return __mbt_exports.unescape(String(str), Boolean(decodeSpaces));
     #|}
     #|function unescapeBuffer(str, decodeSpaces) {
     #|  const bytes = __mbt_exports.unescapeBytes(String(str), Boolean(decodeSpaces));
@@ -334,12 +334,15 @@ fn differential_verify_script() -> String {
     #|  assert.equal(mbtQs.escape(s), nodeQs.escape(s));
     #|  assert.equal(mbtQs.unescape(mbtQs.escape(s)), nodeQs.unescape(nodeQs.escape(s)));
     #|  assert.equal(mbtQs.unescape(s), nodeQs.unescape(s));
+    #|  assert.equal(mbtQs.unescape(s, true), nodeQs.unescape(s, true));
+    #|  assert.equal(mbtQs.unescape(s, false), nodeQs.unescape(s, false));
     #|  assert.deepEqual(mbtQs.unescapeBuffer(s, true), nodeQs.unescapeBuffer(s, true));
     #|  assert.deepEqual(mbtQs.unescapeBuffer(s, false), nodeQs.unescapeBuffer(s, false));
     #|}
     #|assert.deepEqual(mbtQs.unescapeBuffer('%E6%97%A5%E6%9C%AC%E8%AA%9E', true), nodeQs.unescapeBuffer('%E6%97%A5%E6%9C%AC%E8%AA%9E', true));
     #|assert.deepEqual(mbtQs.unescapeBuffer('%FF%FE+a', true), nodeQs.unescapeBuffer('%FF%FE+a', true));
     #|assert.deepEqual(Object.assign({}, mbtQs.parse('foo=bar&abc=xyz&abc=123&empty=')), Object.assign({}, nodeQs.parse('foo=bar&abc=xyz&abc=123&empty=')));
+    #|assert.deepEqual(Object.assign({}, mbtQs.parse('q=foo+bar%20baz')), Object.assign({}, nodeQs.parse('q=foo+bar%20baz')));
     #|assert.deepEqual(Object.assign({}, mbtQs.parse('k1:v1;k2:v2', ';', ':')), Object.assign({}, nodeQs.parse('k1:v1;k2:v2', ';', ':')));
     #|assert.equal(mbtQs.stringify({ foo: 'bar', baz: ['qux', 'quux'], corge: '' }), nodeQs.stringify({ foo: 'bar', baz: ['qux', 'quux'], corge: '' }));
     #|

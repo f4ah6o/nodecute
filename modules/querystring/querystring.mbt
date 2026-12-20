@@ -244,9 +244,15 @@ pub fn unescape_bytes_js(str : String, decode_spaces : Bool) -> FixedArray[Int] 
 
 ///|
 /// Decode a percent-encoded query string component (with `+` -> space).
-#export_name("unescape")
 pub fn unescape(str : String) -> String {
   utf8_decode_lossy(unescape_bytes_int(str, true))
+}
+
+///|
+/// JS interop export matching Node.js `querystring.unescape(s, decodeSpaces)`.
+#export_name("unescape")
+pub fn unescape_js(str : String, decode_spaces : Bool) -> String {
+  utf8_decode_lossy(unescape_bytes_int(str, decode_spaces))
 }
 
 ///|
