@@ -148,13 +148,14 @@ jobs:
             --without-lief --without-node-snapshot --without-node-code-cache \
             --disable-single-executable-application
           test -s out/Release/build.ninja
+          test -s out/Release/obj/node_base.ninja
           test -s node_js2c_excludes.txt
           test ! -e node_js2c_overrides.txt
           grep -q '^lib/wasi\.js$' node_js2c_excludes.txt
           grep -q '^lib/sqlite\.js$' node_js2c_excludes.txt
           grep -q '^lib/internal/crypto/$' node_js2c_excludes.txt
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
-          assert_not_in_file "--override-file|node_js2c_overrides\.txt" out/Release/build.ninja
+          assert_not_in_file "--override-file|node_js2c_overrides\.txt" out/Release/obj/node_base.ninja
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt
@@ -168,17 +169,18 @@ jobs:
             --without-lief --without-node-snapshot --without-node-code-cache \
             --disable-single-executable-application
           test -s out/Release/build.ninja
+          test -s out/Release/obj/node_base.ninja
           grep -q 'libnode\.so' out/Release/build.ninja
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           test -s node_js2c_overrides.txt
           grep -q '^lib/punycode\.js=' node_js2c_overrides.txt
           grep -q '^lib/querystring\.js=' node_js2c_overrides.txt
           grep -q '^lib/path\.js=' node_js2c_overrides.txt
-          grep -q -- '--override-file' out/Release/build.ninja
-          grep -q 'node_js2c_overrides\.txt' out/Release/build.ninja
-          grep -q 'dist/modules/punycode\.js' out/Release/build.ninja
-          grep -q 'dist/modules/querystring\.js' out/Release/build.ninja
-          grep -q 'dist/modules/path\.js' out/Release/build.ninja
+          grep -q -- '--override-file' out/Release/obj/node_base.ninja
+          grep -q 'node_js2c_overrides\.txt' out/Release/obj/node_base.ninja
+          grep -q 'dist/modules/punycode\.js' out/Release/obj/node_base.ninja
+          grep -q 'dist/modules/querystring\.js' out/Release/obj/node_base.ninja
+          grep -q 'dist/modules/path\.js' out/Release/obj/node_base.ninja
           # Non-destructive guarantee: upstream lib/*.js must remain untouched
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
@@ -192,9 +194,10 @@ jobs:
             --without-lief --without-node-snapshot --without-node-code-cache \
             --disable-single-executable-application
           test -s out/Release/build.ninja
+          test -s out/Release/obj/node_base.ninja
           test ! -e node_js2c_overrides.txt
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
-          assert_not_in_file "--override-file|node_js2c_overrides\.txt|dist/modules/" out/Release/build.ninja
+          assert_not_in_file "--override-file|node_js2c_overrides\.txt|dist/modules/" out/Release/obj/node_base.ninja
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt
