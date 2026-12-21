@@ -81,15 +81,16 @@ fn punycode_adapter() -> String {
 fn querystring_adapter() -> String {
   let s =
     #|function escape(str) {
-    #|  return __mbt_exports.escape(String(str));
+    #|  const s = String(str);
+    #|  if (__mbt_exports.hasLoneSurrogate(s)) {
+    #|    const err = new URIError('URI malformed');
+    #|    err.code = 'ERR_INVALID_URI';
+    #|    throw err;
+    #|  }
+    #|  return __mbt_exports.escape(s);
     #|}
     #|function unescape(str, decodeSpaces) {
-    #|  const s = String(str);
-    #|  try {
-    #|    return decodeURIComponent(s);
-    #|  } catch {
-    #|    return __mbt_exports.unescape(s, Boolean(decodeSpaces));
-    #|  }
+    #|  return __mbt_exports.unescape(String(str), Boolean(decodeSpaces));
     #|}
     #|function unescapeBuffer(str, decodeSpaces) {
     #|  const bytes = __mbt_exports.unescapeBytes(String(str), Boolean(decodeSpaces));
@@ -299,6 +300,103 @@ fn path_adapter() -> String {
 }
 
 ///|
+fn string_decoder_adapter() -> String {
+  let s =
+    #|function getBuffer() {
+    #|  return typeof Buffer !== 'undefined' ? Buffer : require('buffer').Buffer;
+    #|}
+    #|function toUint8View(buf) {
+    #|  if (buf instanceof Uint8Array) return buf;
+    #|  if (ArrayBuffer.isView(buf)) {
+    #|    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    #|  }
+    #|  const err = new TypeError('The "buf" argument must be an instance of Buffer or ArrayBufferView.');
+    #|  err.code = 'ERR_INVALID_ARG_TYPE';
+    #|  throw err;
+    #|}
+    #|const kState = Symbol('kNodecuteStringDecoderState');
+    #|function StringDecoder(encoding) {
+    #|  if (!(this instanceof StringDecoder)) return new StringDecoder(encoding);
+    #|  const raw = encoding === undefined ? '' : String(encoding);
+    #|  const norm = __mbt_exports.normalizeEncoding(raw);
+    #|  if (!norm) {
+    #|    const err = new TypeError(`Unknown encoding: ${encoding}`);
+    #|    err.code = 'ERR_UNKNOWN_ENCODING';
+    #|    throw err;
+    #|  }
+    #|  this.encoding = norm;
+    #|  const Buf = getBuffer();
+    #|  const state = Buf.alloc(7);
+    #|  state[6] = __mbt_exports.encodingId(norm);
+    #|  this[kState] = state;
+    #|}
+    #|StringDecoder.prototype.write = function write(buf) {
+    #|  if (typeof buf === 'string') return buf;
+    #|  const view = toUint8View(buf);
+    #|  const state = this[kState];
+    #|  if (!state) {
+    #|    const err = new TypeError('The "this" argument must be an instance of StringDecoder.');
+    #|    err.code = 'ERR_INVALID_THIS';
+    #|    throw err;
+    #|  }
+    #|  return __mbt_exports.decodeBytes(state, view);
+    #|};
+    #|StringDecoder.prototype.end = function end(buf) {
+    #|  const ret = buf === undefined ? '' : this.write(buf);
+    #|  const state = this[kState];
+    #|  if (!state) {
+    #|    const err = new TypeError('The "this" argument must be an instance of StringDecoder.');
+    #|    err.code = 'ERR_INVALID_THIS';
+    #|    throw err;
+    #|  }
+    #|  if (state[5] > 0) {
+    #|    return ret + __mbt_exports.flushBytes(state);
+    #|  }
+    #|  return ret;
+    #|};
+    #|StringDecoder.prototype.text = function text(buf, offset) {
+    #|  const state = this[kState];
+    #|  if (!state) {
+    #|    const err = new TypeError('The "this" argument must be an instance of StringDecoder.');
+    #|    err.code = 'ERR_INVALID_THIS';
+    #|    throw err;
+    #|  }
+    #|  state[4] = 0;
+    #|  state[5] = 0;
+    #|  return this.write(buf.slice(offset));
+    #|};
+    #|Object.defineProperties(StringDecoder.prototype, {
+    #|  lastChar: {
+    #|    __proto__: null,
+    #|    configurable: true,
+    #|    enumerable: true,
+    #|    get() {
+    #|      return this[kState].subarray(0, 4);
+    #|    },
+    #|  },
+    #|  lastNeed: {
+    #|    __proto__: null,
+    #|    configurable: true,
+    #|    enumerable: true,
+    #|    get() {
+    #|      return this[kState][4];
+    #|    },
+    #|  },
+    #|  lastTotal: {
+    #|    __proto__: null,
+    #|    configurable: true,
+    #|    enumerable: true,
+    #|    get() {
+    #|      const s = this[kState];
+    #|      return s[5] + s[4];
+    #|    },
+    #|  },
+    #|});
+    #|module.exports = { StringDecoder };
+  s
+}
+
+///|
 fn differential_verify_script() -> String {
   let s =
     #|const assert = require('node:assert/strict');
@@ -308,10 +406,11 @@ fn differential_verify_script() -> String {
     #|const nodePuny = require('node:punycode');
     #|const nodeQs = require('node:querystring');
     #|const nodePath = require('node:path');
+    #|const nodeSd = require('node:string_decoder');
     #|
     #|// 0. Bootstrap-isolation check: load every generated module in a clean VM
     #|// context without Web globals (TextEncoder, TextDecoder, Buffer, URL, process).
-    #|for (const id of ['punycode', 'querystring', 'path']) {
+    #|for (const id of ['punycode', 'querystring', 'path', 'string_decoder']) {
     #|  const src = fs.readFileSync(path.join(__dirname, id + '.js'), 'utf8');
     #|  assert.ok(src.includes('nodecute:moonbit-module:' + id), 'missing provenance marker for ' + id);
     #|  const mod = { exports: {} };
@@ -332,6 +431,7 @@ fn differential_verify_script() -> String {
     #|const mbtPuny = require(path.join(__dirname, 'punycode.js'));
     #|const mbtQs = require(path.join(__dirname, 'querystring.js'));
     #|const mbtPath = require(path.join(__dirname, 'path.js'));
+    #|const mbtSd = require(path.join(__dirname, 'string_decoder.js'));
     #|
     #|// 1. Differential punycode
     #|for (const s of ['mañana', '☃-⌘', '日本語', 'abc', '']) {
@@ -377,6 +477,24 @@ fn differential_verify_script() -> String {
     #|  nodeQs.stringify({ x: 42n }, '&', '=', { encodeURIComponent }),
     #|);
     #|assert.equal(mbtQs.stringify({ x: 42n }), nodeQs.stringify({ x: 42n }));
+    #|// Unicode surrogate-pair separators, maxKeys empty segments, WHATWG UTF-8 fallback, lone surrogate error
+    #|assert.deepEqual(
+    #|  Object.assign({}, mbtQs.parse('k1🎯v1🚀k2🎯日本語🚀emoji🎯🎉', '🚀', '🎯')),
+    #|  Object.assign({}, nodeQs.parse('k1🎯v1🚀k2🎯日本語🚀emoji🎯🎉', '🚀', '🎯')),
+    #|);
+    #|assert.deepEqual(
+    #|  Object.assign({}, mbtQs.parse('&&a=1&b=2', '&', '=', { maxKeys: 3 })),
+    #|  Object.assign({}, nodeQs.parse('&&a=1&b=2', '&', '=', { maxKeys: 3 })),
+    #|);
+    #|assert.deepEqual(
+    #|  Object.assign({}, mbtQs.parse('&&&a=1', '&', '=', { maxKeys: 2 })),
+    #|  Object.assign({}, nodeQs.parse('&&&a=1', '&', '=', { maxKeys: 2 })),
+    #|);
+    #|for (const broken of ['%E2%82%41', '%F0%9F%98%41', '%C0%AF', 'a+b%ZZ', 'a+b%20c']) {
+    #|  assert.equal(mbtQs.unescape(broken, true), nodeQs.unescape(broken, true));
+    #|  assert.equal(mbtQs.unescape(broken, false), nodeQs.unescape(broken, false));
+    #|}
+    #|assert.throws(() => mbtQs.escape('\uD800'), { name: 'URIError', code: 'ERR_INVALID_URI' });
     #|
     #|// 3. Differential path.posix
     #|for (const p of ['/foo/bar//baz/asdf/quux/..', 'foo/bar/../baz/', '', '/', '/a/b/c.tar.gz', '.hidden', '..', '/..']) {
@@ -420,7 +538,56 @@ fn differential_verify_script() -> String {
     #|  assert.throws(() => api.format(null), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
     #|  assert.throws(() => api.matchesGlob('/a', 42), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
     #|}
-    #|console.log('DIFFERENTIAL VERIFICATION PASSED: 3/3 MoonBit modules (bootstrap-isolated, posix+win32+glob) match Node.js builtins');
+    #|// 6. Differential string_decoder (zero-Hex/JSON direct Uint8Array + lastChar/lastNeed/lastTotal/text + invalid UTF-8 boundaries)
+    #|function diffStream(enc, buf, step) {
+    #|  const nd = new nodeSd.StringDecoder(enc);
+    #|  const md = new mbtSd.StringDecoder(enc);
+    #|  assert.equal(md.encoding, nd.encoding);
+    #|  for (let i = 0; i < buf.length; i += step) {
+    #|    const slice = buf.subarray(i, i + step);
+    #|    assert.equal(md.write(slice), nd.write(slice));
+    #|    assert.equal(md.lastNeed, nd.lastNeed);
+    #|    assert.equal(md.lastTotal, nd.lastTotal);
+    #|    assert.equal(md.lastChar.length, 4);
+    #|    assert.ok(Buffer.isBuffer(md.lastChar));
+    #|    const activeBytes = md.lastTotal - md.lastNeed;
+    #|    assert.deepEqual(md.lastChar.subarray(0, activeBytes), nd.lastChar.subarray(0, activeBytes));
+    #|  }
+    #|  assert.equal(md.end(), nd.end());
+    #|  assert.equal(md.lastNeed, nd.lastNeed);
+    #|  assert.equal(md.lastTotal, nd.lastTotal);
+    #|}
+    #|const utf8Sample = Buffer.from('Hello ¢ € 日本語 😀🚀!', 'utf8');
+    #|for (const step of [1, 2, 3, 4]) diffStream('utf8', utf8Sample, step);
+    #|for (const bad of [
+    #|  Buffer.from([0xE6, 0x97, 0x41, 0xF0, 0x9F, 0x98]),
+    #|  Buffer.from([0xE2, 0x82, 0x41, 0xC2, 0x41, 0xF0, 0x9F, 0x41]),
+    #|  Buffer.from([0xE0, 0x80, 0x80, 0xED, 0xA0, 0x80, 0xFF, 0x80, 0x41]),
+    #|]) {
+    #|  for (const step of [1, 2]) diffStream('UTF-8', bad, step);
+    #|}
+    #|const utf16Sample = Buffer.from('Hello 日本語 😀!', 'utf16le');
+    #|for (const step of [1, 2, 3]) diffStream('utf16le', utf16Sample, step);
+    #|diffStream('ucs-2', Buffer.from([0x41, 0x00, 0x61]), 1);
+    #|const binSample = Buffer.from([0x00, 0x41, 0x7F, 0x80, 0xC1, 0xFB, 0xFF]);
+    #|for (const enc of ['base64', 'base64url', 'latin1', 'binary', 'ascii', 'hex']) {
+    #|  diffStream(enc, binSample, 1);
+    #|  diffStream(enc, binSample, 2);
+    #|}
+    #|// text(buf, offset) resets pending state before decoding slice
+    #|{
+    #|  const nd = new nodeSd.StringDecoder('utf8');
+    #|  const md = new mbtSd.StringDecoder('utf8');
+    #|  assert.equal(md.write(Buffer.from([0xE2])), nd.write(Buffer.from([0xE2])));
+    #|  assert.equal(md.text(Buffer.from('xxhi'), 2), nd.text(Buffer.from('xxhi'), 2));
+    #|  assert.equal(md.lastNeed, nd.lastNeed);
+    #|  assert.equal(md.lastTotal, nd.lastTotal);
+    #|}
+    #|assert.throws(() => new mbtSd.StringDecoder('not-an-encoding'), { code: 'ERR_UNKNOWN_ENCODING' });
+    #|assert.throws(() => new mbtSd.StringDecoder(null), { code: 'ERR_UNKNOWN_ENCODING' });
+    #|assert.throws(() => new mbtSd.StringDecoder('utf8').write(123), { code: 'ERR_INVALID_ARG_TYPE' });
+    #|assert.throws(() => mbtSd.StringDecoder.prototype.write.call({}, Buffer.from('a')), { code: 'ERR_INVALID_THIS' });
+    #|console.log('DIFFERENTIAL VERIFICATION PASSED: 4/4 MoonBit modules (bootstrap-isolated, zero-Hex/JSON string_decoder) match Node.js builtins');
   s
 }
 
@@ -467,9 +634,15 @@ fn main {
     out_dir + "/path.js",
     path_adapter(),
   )
+  wrap_module(
+    "string_decoder",
+    "_build/js/release/build/modules/string_decoder/string_decoder.js",
+    out_dir + "/string_decoder.js",
+    string_decoder_adapter(),
+  )
 
   let map_cmd =
-    "ROOT=$(pwd); printf 'lib/path.js=%s/" + out_dir + "/path.js\\nlib/punycode.js=%s/" + out_dir + "/punycode.js\\nlib/querystring.js=%s/" + out_dir + "/querystring.js\\n' \"$ROOT\" \"$ROOT\" \"$ROOT\" > '" + out_dir + "/js2c_overrides.txt'"
+    "ROOT=$(pwd); printf 'lib/path.js=%s/" + out_dir + "/path.js\\nlib/punycode.js=%s/" + out_dir + "/punycode.js\\nlib/querystring.js=%s/" + out_dir + "/querystring.js\\nlib/string_decoder.js=%s/" + out_dir + "/string_decoder.js\\n' \"$ROOT\" \"$ROOT\" \"$ROOT\" \"$ROOT\" > '" + out_dir + "/js2c_overrides.txt'"
   run_or_die(map_cmd)
   println("Wrote " + out_dir + "/js2c_overrides.txt")
 
