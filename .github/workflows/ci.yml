@@ -159,9 +159,6 @@ jobs:
           done
 
           sha256sum lib/diagnostics_channel.js lib/punycode.js lib/querystring.js lib/path.js lib/string_decoder.js > /tmp/lib_sha_orig.txt
-          echo "=== Upstream v26.15.0 lib/diagnostics_channel.js dc_binding + exports audit ==="
-          grep -nE "dc_binding|triggerUncaughtException" lib/diagnostics_channel.js || true
-          tail -n 25 lib/diagnostics_channel.js || true
           git diff lib/ > /tmp/lib_diff_base.txt
 
           COMMON_FLAGS="--ninja --without-wasi --without-brotli --without-zstd \

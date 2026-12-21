@@ -410,6 +410,10 @@ fn diagnostics_channel_adapter() -> String {
     #|const kEndChannel = Symbol('kNodecuteDcEndChannel');
     #|
     #|const dcBinding = typeof internalBinding === 'function' ? internalBinding('diagnostics_channel') : null;
+    #|const errorsBinding = typeof internalBinding === 'function' ? internalBinding('errors') : null;
+    #|const triggerUncaughtException = errorsBinding && typeof errorsBinding.triggerUncaughtException === 'function'
+    #|  ? errorsBinding.triggerUncaughtException
+    #|  : null;
     #|
     #|function makeTypeError(code, msg) {
     #|  const err = new TypeError(msg);
@@ -429,8 +433,10 @@ fn diagnostics_channel_adapter() -> String {
     #|  }
     #|}
     #|
-    #|function scheduleUncaught(err) {
-    #|  if (typeof process !== 'undefined' && process && typeof process.nextTick === 'function') {
+    #|function reportUncaught(err) {
+    #|  if (triggerUncaughtException) {
+    #|    triggerUncaughtException(err, false);
+    #|  } else if (typeof process !== 'undefined' && process && typeof process.nextTick === 'function') {
     #|    process.nextTick(() => { throw err; });
     #|  } else if (typeof queueMicrotask === 'function') {
     #|    queueMicrotask(() => { throw err; });
@@ -544,7 +550,7 @@ fn diagnostics_channel_adapter() -> String {
     #|      try {
     #|        subs[i](message, this.name);
     #|      } catch (err) {
-    #|        scheduleUncaught(err);
+    #|        reportUncaught(err);
     #|      }
     #|    }
     #|  }
@@ -554,8 +560,14 @@ fn diagnostics_channel_adapter() -> String {
     #|    const token = getSubToken(subscription);
     #|    const trans = __mbt_exports.subscribe(this[kId], token);
     #|    this[kSubscribers].push(subscription);
+    #|    if (this._index !== undefined && dcBinding && dcBinding.subscribers) {
+    #|      dcBinding.subscribers[this._index]++;
+    #|    }
     #|    if (trans === 1) {
     #|      activeChannels.set(this.name, this);
+    #|      if (this._index !== undefined && dcBinding && typeof dcBinding.notifyChannelActive === 'function') {
+    #|        dcBinding.notifyChannelActive(this._index);
+    #|      }
     #|    }
     #|  }
     #|
@@ -567,8 +579,14 @@ fn diagnostics_channel_adapter() -> String {
     #|    const subs = this[kSubscribers];
     #|    const idx = subs.indexOf(subscription);
     #|    if (idx !== -1) subs.splice(idx, 1);
+    #|    if (this._index !== undefined && dcBinding && dcBinding.subscribers) {
+    #|      dcBinding.subscribers[this._index]--;
+    #|    }
     #|    if (trans === 2) {
     #|      activeChannels.delete(this.name);
+    #|      if (this._index !== undefined && dcBinding && typeof dcBinding.notifyChannelInactive === 'function') {
+    #|        dcBinding.notifyChannelInactive(this._index);
+    #|      }
     #|    }
     #|    return true;
     #|  }
@@ -576,10 +594,17 @@ fn diagnostics_channel_adapter() -> String {
     #|  bindStore(store, transform) {
     #|    if (transform !== undefined) validateFunction(transform, 'transform');
     #|    const token = getStoreToken(store);
+    #|    const isNew = !this[kStores].has(store);
     #|    const trans = __mbt_exports.bindStore(this[kId], token);
     #|    this[kStores].set(store, transform);
+    #|    if (isNew && this._index !== undefined && dcBinding && dcBinding.subscribers) {
+    #|      dcBinding.subscribers[this._index]++;
+    #|    }
     #|    if (trans === 1) {
     #|      activeChannels.set(this.name, this);
+    #|      if (this._index !== undefined && dcBinding && typeof dcBinding.notifyChannelActive === 'function') {
+    #|        dcBinding.notifyChannelActive(this._index);
+    #|      }
     #|    }
     #|  }
     #|
@@ -589,8 +614,14 @@ fn diagnostics_channel_adapter() -> String {
     #|    const trans = __mbt_exports.unbindStore(this[kId], token);
     #|    if (trans <= 0) return false;
     #|    this[kStores].delete(store);
+    #|    if (this._index !== undefined && dcBinding && dcBinding.subscribers) {
+    #|      dcBinding.subscribers[this._index]--;
+    #|    }
     #|    if (trans === 2) {
     #|      activeChannels.delete(this.name);
+    #|      if (this._index !== undefined && dcBinding && typeof dcBinding.notifyChannelInactive === 'function') {
+    #|        dcBinding.notifyChannelInactive(this._index);
+    #|      }
     #|    }
     #|    return true;
     #|  }
@@ -922,16 +953,27 @@ fn diagnostics_channel_adapter() -> String {
     #|  return new BoundedChannel(nameOrChannels);
     #|}
     #|
-    #|void dcBinding;
+    #|// Keep in sync with upstream Node.js v26.15.0 setupDiagnosticsChannel() in pre_execution.js.
+    #|if (dcBinding && typeof dcBinding.linkNativeChannel === 'function') {
+    #|  dcBinding.linkNativeChannel((name, index) => {
+    #|    const linkedChannel = channel(name);
+    #|    linkedChannel._index = index;
+    #|    if (dcBinding.subscribers) {
+    #|      dcBinding.subscribers[index] =
+    #|        linkedChannel[kSubscribers].length + linkedChannel[kStores].size;
+    #|    }
+    #|    return linkedChannel;
+    #|  });
+    #|}
+    #|
     #|module.exports = {
     #|  channel,
     #|  hasSubscribers,
     #|  subscribe,
-    #|  unsubscribe,
     #|  tracingChannel,
+    #|  unsubscribe,
     #|  boundedChannel,
     #|  Channel,
-    #|  TracingChannel,
     #|  BoundedChannel,
     #|};
   s
@@ -1239,8 +1281,52 @@ fn differential_verify_script() -> String {
     #|  }
     #|  const [nodeRes, mbtRes] = await Promise.all([runDcSuite(nodeDc), runDcSuite(mbtDc)]);
     #|  assert.deepEqual(mbtRes, nodeRes);
+    #|  assert.deepEqual(Object.keys(mbtDc).sort(), Object.keys(nodeDc).sort());
     #|  assert.throws(() => mbtDc.channel(123), { code: 'ERR_INVALID_ARG_TYPE' });
     #|  assert.throws(() => mbtDc.subscribe('x', 123), { code: 'ERR_INVALID_ARG_TYPE' });
+    #|
+    #|  // Verify internalBinding('diagnostics_channel') + internalBinding('errors') C++ hook contract
+    #|  const dcSrc = fs.readFileSync(path.join(__dirname, 'diagnostics_channel.js'), 'utf8');
+    #|  let linker = null;
+    #|  const subscribers = new Uint32Array(8);
+    #|  const activeEvents = [];
+    #|  const uncaughtErrors = [];
+    #|  const mockMod = { exports: {} };
+    #|  vm.runInNewContext(dcSrc, {
+    #|    module: mockMod,
+    #|    exports: mockMod.exports,
+    #|    internalBinding(name) {
+    #|      if (name === 'diagnostics_channel') {
+    #|        return {
+    #|          subscribers,
+    #|          linkNativeChannel(fn) { linker = fn; },
+    #|          notifyChannelActive(idx) { activeEvents.push(['active', idx]); },
+    #|          notifyChannelInactive(idx) { activeEvents.push(['inactive', idx]); },
+    #|        };
+    #|      }
+    #|      if (name === 'errors') {
+    #|        return {
+    #|          triggerUncaughtException(err, fromPromise) {
+    #|            uncaughtErrors.push([err.message, fromPromise]);
+    #|          },
+    #|        };
+    #|      }
+    #|      return null;
+    #|    },
+    #|  }, { filename: 'diagnostics_channel.native_hook_test.js' });
+    #|  assert.equal(typeof linker, 'function');
+    #|  const linked = linker('native:test', 3);
+    #|  assert.equal(linked._index, 3);
+    #|  assert.equal(subscribers[3], 0);
+    #|  const badSub = () => { throw new Error('sub-boom'); };
+    #|  linked.subscribe(badSub);
+    #|  assert.equal(subscribers[3], 1);
+    #|  assert.deepEqual(activeEvents, [['active', 3]]);
+    #|  linked.publish({ ping: 1 });
+    #|  assert.deepEqual(uncaughtErrors, [['sub-boom', false]]);
+    #|  linked.unsubscribe(badSub);
+    #|  assert.equal(subscribers[3], 0);
+    #|  assert.deepEqual(activeEvents, [['active', 3], ['inactive', 3]]);
     #|}
     #|diffDiagnosticsChannel().then(() => {
     #|  console.log('DIFFERENTIAL VERIFICATION PASSED: 5/5 MoonBit modules (bootstrap-isolated, zero-Hex/JSON string_decoder & diagnostics_channel) match Node.js builtins');
