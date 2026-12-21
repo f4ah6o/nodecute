@@ -54,6 +54,21 @@ jobs:
           "$CUTE_BIN" plan cute-moonbit-libnode
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-p1-libnode.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
+          # Verify CLI errors exit non-zero and write diagnostics to stderr (not stdout)
+          set +e
+          "$CUTE_BIN" plan nonexistent-profile > /tmp/cute-out.txt 2> /tmp/cute-err.txt
+          RC=$?
+          set -e
+          test "$RC" -ne 0
+          test ! -s /tmp/cute-out.txt
+          grep -q "unknown profile" /tmp/cute-err.txt
+          set +e
+          "$CUTE_BIN" unknown-subcommand > /tmp/cute-out.txt 2> /tmp/cute-err.txt
+          RC=$?
+          set -e
+          test "$RC" -ne 0
+          test ! -s /tmp/cute-out.txt
+          grep -q "unknown command" /tmp/cute-err.txt
 
       - name: Build & differentially verify MoonBit replacement modules
         run: |

@@ -23,6 +23,7 @@ pub(all) struct ResolvedPlan {
   target : String
   included : Array[String]
   excluded : Array[String]
+  implicitly_excluded : Array[String]
   replace_modules : Array[String]
   shared : Bool
   static_lib : Bool
@@ -38,6 +39,8 @@ pub(all) enum ResolveError {
   UnknownCapability(String)
   MandatoryExcluded(String)
   ExcludeConflict(String, String, Array[String])
+  SharedFlagConflict(String, String, String)
+  IntlModeConflict(String)
   UnverifiedRemoval(String)
   UnknownReplaceModule(String)
   ReplaceExcludedConflict(String, String)
@@ -45,8 +48,11 @@ pub(all) enum ResolveError {
 
 ///|
 /// Resolve a declarative profile into a deterministic capability & module-replacement plan.
-/// Rejects unknown IDs, mandatory exclusions, dependency conflicts (with path),
-/// unverified removals, unknown MoonBit replacement modules, and replace-vs-exclude conflicts.
+/// Computes implicit cascade exclusions across shared configure flags (e.g. --without-ssl
+/// coupling crypto and tls), reverse required/bootstrap dependencies (e.g. crypto -> tls,
+/// inspector, http2; lief -> sea), and build.intl = "none" (--without-intl).
+/// Fails loudly on unknown IDs, mandatory exclusions, dependency/flag/intl conflicts,
+/// unverified direct removals, unknown MoonBit replacement modules, and replace-vs-exclude conflicts.
 pub fn resolve(
   reg : @capability.Registry,
   profile : ProfileSpec,
@@ -77,18 +83,24 @@ pub fn resolve(
     roots.push(m)
   }
   for id in profile.include_caps {
-    roots.push(id)
+    if !roots.contains(id) {
+      roots.push(id)
+    }
   }
   let closure = g.transitive_closure(roots)
 
-  let sorted_excludes : Array[String] = []
+  // Explicit excludes (deduplicated & sorted for deterministic diagnostics).
+  let explicit_excludes : Array[String] = []
   for ex in profile.exclude_caps {
-    if !sorted_excludes.contains(ex) {
-      sorted_excludes.push(ex)
+    if !explicit_excludes.contains(ex) {
+      explicit_excludes.push(ex)
     }
   }
-  sorted_excludes.sort_by(fn(a, b) { a.lexical_compare(b) })
-  for ex in sorted_excludes {
+  explicit_excludes.sort_by(fn(a, b) { a.lexical_compare(b) })
+
+  // First check direct explicit excludes against required closure so error messages
+  // report the exact dependency path before cascade expansion.
+  for ex in explicit_excludes {
     if closure.contains(ex) {
       for r in roots {
         match g.find_path(r, ex) {
@@ -100,15 +112,127 @@ pub fn resolve(
     }
   }
 
+  // Build effective exclusion set via fixpoint over:
+  // 1. build.intl == "none" -> implicitly excludes "intl"
+  // 2. shared configure flags (e.g. --without-ssl links crypto <-> tls)
+  // 3. reverse Required / Bootstrap dependencies (e.g. crypto -> tls, http2, inspector; lief -> sea)
+  let effective_excludes : Array[String] = []
+  for ex in explicit_excludes {
+    effective_excludes.push(ex)
+  }
+  // Track shared-flag cascade provenance: cap_id -> (trigger_cap, shared_flag)
+  let shared_flag_origin : Map[String, (String, String)] = Map([])
+
+  if profile.intl_mode == "none" && !effective_excludes.contains("intl") {
+    effective_excludes.push("intl")
+  }
+
+  let mut changed = true
+  while changed {
+    changed = false
+    // 1. Propagate across capabilities sharing the same upstream configure flag.
+    let snapshot : Array[String] = []
+    for ex in effective_excludes {
+      snapshot.push(ex)
+    }
+    for ex in snapshot {
+      match reg.find(ex) {
+        Some(ex_cap) =>
+          match ex_cap.removal.configure_flag() {
+            Some(flag) =>
+              for other in reg.capabilities {
+                if other.id != ex &&
+                  !effective_excludes.contains(other.id) &&
+                  other.removal.configure_flag() == Some(flag) {
+                  effective_excludes.push(other.id)
+                  shared_flag_origin.set(other.id, (ex, flag))
+                  changed = true
+                }
+              }
+            None => ()
+          }
+        None => ()
+      }
+    }
+    // 2. Propagate reverse Required / Bootstrap dependencies.
+    for cap in reg.capabilities {
+      if effective_excludes.contains(cap.id) {
+        continue
+      }
+      for edge in cap.deps {
+        match edge.kind {
+          Required | Bootstrap =>
+            if effective_excludes.contains(edge.target) {
+              effective_excludes.push(cap.id)
+              changed = true
+              break
+            }
+          Conditional | Platform | Dynamic => ()
+        }
+      }
+    }
+  }
+
+  effective_excludes.sort_by(fn(a, b) { a.lexical_compare(b) })
+
+  // Validate intl_mode against resolved intl inclusion/exclusion.
+  if profile.intl_mode == "none" && closure.contains("intl") {
+    return Err(
+      IntlModeConflict(
+        "build.intl = \"none\" (--without-intl) conflicts with including capability 'intl'",
+      ),
+    )
+  }
+  if profile.intl_mode != "" &&
+    profile.intl_mode != "none" &&
+    effective_excludes.contains("intl") {
+    return Err(
+      IntlModeConflict(
+        "build.intl = \"" +
+        profile.intl_mode +
+        "\" conflicts with excluded capability 'intl'",
+      ),
+    )
+  }
+
+  // Verify no implicitly excluded capability collides with mandatory or included closure.
+  for ex in effective_excludes {
+    if explicit_excludes.contains(ex) {
+      continue
+    }
+    match reg.find(ex) {
+      Some(cap) =>
+        if cap.mandatory {
+          return Err(MandatoryExcluded(ex))
+        }
+      None => ()
+    }
+    if closure.contains(ex) {
+      match shared_flag_origin.get(ex) {
+        Some((trigger, flag)) =>
+          return Err(SharedFlagConflict(trigger, ex, flag))
+        None => {
+          for r in roots {
+            match g.find_path(r, ex) {
+              Some(path) => return Err(ExcludeConflict(ex, r, path))
+              None => ()
+            }
+          }
+          return Err(ExcludeConflict(ex, "bootstrap", [ex]))
+        }
+      }
+    }
+  }
+
   // Validate per-module MoonBit replacements against the verified registry
-  // and ensure no replaced module belongs to an excluded capability.
+  // and ensure no replaced module belongs to an (explicitly or implicitly) excluded capability.
   let rep_reg = @replace.v26_15_0_replacements()
   let sorted_replaces : Array[String] = []
   for mod_id in profile.replace_modules {
     match rep_reg.find(mod_id) {
       None => return Err(UnknownReplaceModule(mod_id))
       Some(m) => {
-        if sorted_excludes.contains(m.capability) {
+        if effective_excludes.contains(m.capability) {
           return Err(ReplaceExcludedConflict(mod_id, m.capability))
         }
         if !sorted_replaces.contains(mod_id) {
@@ -119,18 +243,16 @@ pub fn resolve(
   }
   sorted_replaces.sort_by(fn(a, b) { a.lexical_compare(b) })
 
-  let included_map : Map[String, Bool] = Map([])
-  for id in closure {
-    included_map.set(id, true)
-  }
-  for id in reg.all_ids() {
-    if !sorted_excludes.contains(id) {
-      included_map.set(id, true)
+  let implicitly_excluded : Array[String] = []
+  for ex in effective_excludes {
+    if !explicit_excludes.contains(ex) {
+      implicitly_excluded.push(ex)
     }
   }
+
   let included : Array[String] = []
   for id in reg.all_ids() {
-    if included_map.contains(id) {
+    if !effective_excludes.contains(id) {
       included.push(id)
     }
   }
@@ -142,7 +264,8 @@ pub fn resolve(
     upstream_commit: reg.upstream_commit,
     target: profile.target,
     included,
-    excluded: sorted_excludes,
+    excluded: effective_excludes,
+    implicitly_excluded,
     replace_modules: sorted_replaces,
     shared: profile.shared,
     static_lib: profile.static_lib,
@@ -160,6 +283,15 @@ pub fn ResolveError::message(self : ResolveError) -> String {
     MandatoryExcluded(id) => "cannot exclude mandatory bootstrap capability: " + id
     ExcludeConflict(ex, req_by, path) =>
       "cannot exclude '" + ex + "': required by '" + req_by + "' via " + path.join(" -> ")
+    SharedFlagConflict(trigger, affected, flag) =>
+      "cannot exclude '" +
+      trigger +
+      "': shared configure flag '" +
+      flag +
+      "' also disables required capability '" +
+      affected +
+      "'"
+    IntlModeConflict(msg) => "intl mode conflict: " + msg
     UnverifiedRemoval(id) =>
       "cannot exclude unverified capability '" + id + "' (physical elimination not yet verified)"
     UnknownReplaceModule(id) =>

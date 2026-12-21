@@ -12,6 +12,8 @@ test "build_plan lowers P0 and P1 profiles with ordered patches and js2c_exclude
   assert_eq(um_plan.moonbit_replacements, [])
   assert_true(um_plan.configure_flags.contains("--without-ssl"))
   assert_false(um_plan.configure_flags.contains("--without-wasi"))
+  assert_false(um_plan.included_capabilities.contains("http2"))
+  assert_true(um_plan.implicitly_excluded_capabilities.contains("http2"))
 
   let cm_prof = @plan.builtin_profile("cute-minimal").unwrap()
   let cm_res = @resolver.resolve(reg, cm_prof).unwrap()
@@ -33,7 +35,61 @@ test "build_plan lowers P0 and P1 profiles with ordered patches and js2c_exclude
   assert_true(p1_plan.js2c_excludes.contains("lib/wasi.js"))
   assert_true(p1_plan.js2c_excludes.contains("lib/sqlite.js"))
   assert_true(p1_plan.js2c_excludes.contains("lib/internal/crypto/"))
+  assert_false(p1_plan.included_capabilities.contains("http2"))
+  assert_true(p1_plan.excluded_capabilities.contains("http2"))
   assert_eq(p1_plan.build_mode, "executable")
+  assert_eq(p1_plan.verify_consistency(reg), Ok(()))
+}
+
+///|
+/// Verify every built-in profile passes BuildPlan::verify_consistency and that
+/// contradictory manually constructed BuildPlans are caught with explicit errors.
+test "verify_consistency validates all built-in profiles and catches contradictions" {
+  let reg = @capability.v26_15_0_registry()
+  let names = [
+    "upstream-full", "upstream-minimal", "cute-minimal", "cute-p1-minimal",
+    "cute-p1-libnode", "cute-desktop", "cute-cli", "cute-emoon",
+    "cute-moonbit-libnode",
+  ]
+  for name in names {
+    let prof = @plan.builtin_profile(name).unwrap()
+    let res = @resolver.resolve(reg, prof).unwrap()
+    let bp = @plan.build_plan(reg, res)
+    match bp.verify_consistency(reg) {
+      Ok(_) => ()
+      Err(errs) =>
+        fail("built-in profile '" + name + "' failed consistency: " + errs.join("; "))
+    }
+  }
+
+  // Construct an inconsistent BuildPlan where http2 is claimed included
+  // even though lib/http2.js is in js2c_excludes and crypto is excluded.
+  let p1_res = @resolver.resolve(reg, @plan.builtin_profile("cute-p1-minimal").unwrap()).unwrap()
+  let base_plan = @plan.build_plan(reg, p1_res)
+  let bad_included : Array[String] = []
+  for c in base_plan.included_capabilities {
+    bad_included.push(c)
+  }
+  bad_included.push("http2")
+  let bad_excluded : Array[String] = []
+  for c in base_plan.excluded_capabilities {
+    if c != "http2" {
+      bad_excluded.push(c)
+    }
+  }
+  let broken_plan : @plan.BuildPlan = {
+    ..base_plan,
+    included_capabilities: bad_included,
+    excluded_capabilities: bad_excluded,
+  }
+  match broken_plan.verify_consistency(reg) {
+    Ok(_) => fail("expected consistency error for included http2 with lib/http2.js excluded")
+    Err(errs) => {
+      let joined = errs.join("\n")
+      assert_true(joined.contains("lib/http2.js"))
+      assert_true(joined.contains("depends on excluded capability"))
+    }
+  }
 }
 
 ///|

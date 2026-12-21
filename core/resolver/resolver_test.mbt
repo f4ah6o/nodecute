@@ -80,6 +80,162 @@ test "resolve rejects mandatory and unverified exclusions" {
 }
 
 ///|
+/// Verify implicit cascade exclusions across shared configure flags (--without-ssl),
+/// reverse dependencies (crypto -> tls, http2, inspector; lief -> sea), and intl = "none",
+/// and verify contradictions with included capabilities fail loudly.
+test "resolve computes implicit cascade exclusions and detects shared-flag/http2/intl conflicts" {
+  let reg = @capability.v26_15_0_registry()
+
+  // Excluding only crypto must cascade-exclude tls, http2, and inspector.
+  let no_crypto : @resolver.ProfileSpec = {
+    name: "no-crypto",
+    include_caps: ["core", "filesystem"],
+    exclude_caps: ["crypto"],
+    replace_modules: [],
+    shared: false,
+    static_lib: false,
+    intl_mode: "",
+    lto: false,
+    strip: true,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
+  }
+  match @resolver.resolve(reg, no_crypto) {
+    Ok(res) => {
+      assert_true(res.excluded.contains("crypto"))
+      assert_true(res.excluded.contains("tls"))
+      assert_true(res.excluded.contains("http2"))
+      assert_true(res.excluded.contains("inspector"))
+      assert_true(res.implicitly_excluded.contains("tls"))
+      assert_true(res.implicitly_excluded.contains("http2"))
+      assert_true(res.implicitly_excluded.contains("inspector"))
+      assert_false(res.included.contains("tls"))
+      assert_false(res.included.contains("http2"))
+      assert_false(res.included.contains("inspector"))
+    }
+    Err(e) => fail("unexpected error: " + e.message())
+  }
+
+  // Excluding tls while including crypto must fail due to shared --without-ssl flag.
+  let tls_vs_crypto : @resolver.ProfileSpec = {
+    name: "tls-vs-crypto",
+    include_caps: ["crypto"],
+    exclude_caps: ["tls"],
+    replace_modules: [],
+    shared: false,
+    static_lib: false,
+    intl_mode: "",
+    lto: false,
+    strip: true,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
+  }
+  assert_eq(
+    @resolver.resolve(reg, tls_vs_crypto),
+    Err(SharedFlagConflict("tls", "crypto", "--without-ssl")),
+  )
+
+  // Including http2 while excluding crypto must fail with dependency path.
+  let http2_vs_crypto : @resolver.ProfileSpec = {
+    name: "http2-vs-crypto",
+    include_caps: ["http2"],
+    exclude_caps: ["crypto"],
+    replace_modules: [],
+    shared: false,
+    static_lib: false,
+    intl_mode: "",
+    lto: false,
+    strip: true,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
+  }
+  match @resolver.resolve(reg, http2_vs_crypto) {
+    Err(ExcludeConflict(ex, req_by, path)) => {
+      assert_eq(ex, "crypto")
+      assert_eq(req_by, "http2")
+      assert_true(path.contains("http2") && path.contains("crypto"))
+    }
+    _ => fail("expected ExcludeConflict")
+  }
+
+  // build.intl = "none" implicitly excludes intl when not included,
+  // and fails loudly when intl is included.
+  let intl_none_ok : @resolver.ProfileSpec = {
+    name: "intl-none",
+    include_caps: ["core"],
+    exclude_caps: [],
+    replace_modules: [],
+    shared: false,
+    static_lib: false,
+    intl_mode: "none",
+    lto: false,
+    strip: true,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
+  }
+  match @resolver.resolve(reg, intl_none_ok) {
+    Ok(res) => {
+      assert_true(res.excluded.contains("intl"))
+      assert_true(res.implicitly_excluded.contains("intl"))
+      assert_false(res.included.contains("intl"))
+    }
+    Err(e) => fail("unexpected error: " + e.message())
+  }
+
+  let intl_none_bad : @resolver.ProfileSpec = {
+    name: "intl-none-conflict",
+    include_caps: ["intl"],
+    exclude_caps: [],
+    replace_modules: [],
+    shared: false,
+    static_lib: false,
+    intl_mode: "none",
+    lto: false,
+    strip: true,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
+  }
+  assert_true(@resolver.resolve(reg, intl_none_bad) is Err(IntlModeConflict(_)))
+
+  let intl_small_bad : @resolver.ProfileSpec = {
+    name: "intl-small-conflict",
+    include_caps: ["core"],
+    exclude_caps: ["intl"],
+    replace_modules: [],
+    shared: false,
+    static_lib: false,
+    intl_mode: "small-icu",
+    lto: false,
+    strip: true,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
+  }
+  assert_true(@resolver.resolve(reg, intl_small_bad) is Err(IntlModeConflict(_)))
+
+  // Excluding lief implicitly excludes sea (which depends on lief).
+  let no_lief : @resolver.ProfileSpec = {
+    name: "no-lief",
+    include_caps: ["core"],
+    exclude_caps: ["lief"],
+    replace_modules: [],
+    shared: false,
+    static_lib: false,
+    intl_mode: "",
+    lto: false,
+    strip: true,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
+  }
+  match @resolver.resolve(reg, no_lief) {
+    Ok(res) => {
+      assert_true(res.implicitly_excluded.contains("sea"))
+      assert_false(res.included.contains("sea"))
+    }
+    Err(e) => fail("unexpected error: " + e.message())
+  }
+}
+
+///|
 /// Verify cute-p1-minimal excludes wasi, brotli, zstd, and upstream-removable features.
 test "resolve accepts cute-p1-minimal profile deterministically" {
   let reg = @capability.v26_15_0_registry()
@@ -107,6 +263,8 @@ test "resolve accepts cute-p1-minimal profile deterministically" {
       assert_false(plan.included.contains("wasi"))
       assert_false(plan.included.contains("brotli"))
       assert_false(plan.included.contains("zstd"))
+      assert_false(plan.included.contains("http2"))
+      assert_true(plan.implicitly_excluded.contains("http2"))
     }
     Err(e) => fail("unexpected error: " + e.message())
   }

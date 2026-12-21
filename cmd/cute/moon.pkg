@@ -1,5 +1,6 @@
 import {
   "moonbitlang/core/env",
+  "moonbitlang/core/encoding/utf8",
   "f4ah6o/nodecute/core/capability",
   "f4ah6o/nodecute/core/replace",
   "f4ah6o/nodecute/core/resolver",
@@ -7,3 +8,9 @@ import {
 }
 
 pkgtype(kind: "executable")
+
+supported_targets = "+native"
+
+options(
+  "native-stub": ["cli_stub.c"],
+)

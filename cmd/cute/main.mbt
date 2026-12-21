@@ -1,4 +1,22 @@
 ///|
+#borrow(msg)
+extern "c" fn c_eprintln_utf8(msg : Bytes) -> Unit = "nodecute_eprintln_utf8"
+
+///|
+extern "c" fn c_exit(code : Int) -> Unit = "nodecute_exit"
+
+///|
+fn eprintln(msg : String) -> Unit {
+  c_eprintln_utf8(@utf8.encode(msg))
+}
+
+///|
+fn fail_exit(msg : String) -> Unit {
+  eprintln(msg)
+  c_exit(1)
+}
+
+///|
 fn print_usage() -> Unit {
   println("cute — nodecute CLI (Node.js runtime specialization & MoonBit module replacement)")
   println("")
@@ -43,16 +61,30 @@ fn cmd_modules() -> Unit {
 fn cmd_inspect(profile_name : String) -> Unit {
   let reg = @capability.v26_15_0_registry()
   match @plan.builtin_profile(profile_name) {
-    None => println("Error: unknown profile '" + profile_name + "'")
+    None => fail_exit("Error: unknown profile '" + profile_name + "'")
     Some(prof) =>
       match @resolver.resolve(reg, prof) {
-        Err(e) => println("Resolve error: " + e.message())
+        Err(e) => fail_exit("Resolve error: " + e.message())
         Ok(res) => {
+          let bp = @plan.build_plan(reg, res)
+          match bp.verify_consistency(reg) {
+            Err(errs) =>
+              fail_exit("BuildPlan consistency error: " + errs.join("; "))
+            Ok(_) => ()
+          }
           let mode = if res.static_lib { "libnode-static" } else if res.shared { "libnode" } else { "executable" }
           println("Profile: " + res.profile_name + " (" + res.target + ", " + mode + ")")
           println("Upstream: " + res.upstream_tag + " (" + res.upstream_commit + ")")
           println("Included (" + res.included.length().to_string() + "): " + res.included.join(", "))
           println("Excluded (" + res.excluded.length().to_string() + "): " + res.excluded.join(", "))
+          if res.implicitly_excluded.length() > 0 {
+            println(
+              "Implicitly Excluded (" +
+              res.implicitly_excluded.length().to_string() +
+              "): " +
+              res.implicitly_excluded.join(", "),
+            )
+          }
           if res.replace_modules.length() > 0 {
             println(
               "MoonBit Replaced (" +
@@ -70,13 +102,17 @@ fn cmd_inspect(profile_name : String) -> Unit {
 fn cmd_plan(profile_name : String) -> Unit {
   let reg = @capability.v26_15_0_registry()
   match @plan.builtin_profile(profile_name) {
-    None => println("Error: unknown profile '" + profile_name + "'")
+    None => fail_exit("Error: unknown profile '" + profile_name + "'")
     Some(prof) =>
       match @resolver.resolve(reg, prof) {
-        Err(e) => println("Resolve error: " + e.message())
+        Err(e) => fail_exit("Resolve error: " + e.message())
         Ok(res) => {
           let bp = @plan.build_plan(reg, res)
-          println(bp.to_json_string())
+          match bp.verify_consistency(reg) {
+            Err(errs) =>
+              fail_exit("BuildPlan consistency error: " + errs.join("; "))
+            Ok(_) => println(bp.to_json_string())
+          }
         }
       }
   }
@@ -86,7 +122,7 @@ fn cmd_plan(profile_name : String) -> Unit {
 fn cmd_plan_toml(toml_text : String) -> Unit {
   let reg = @capability.v26_15_0_registry()
   match @plan.plan_from_toml(reg, toml_text, "custom") {
-    Err(msg) => println("Error: " + msg)
+    Err(msg) => fail_exit("Error: " + msg)
     Ok(bp) => println(bp.to_json_string())
   }
 }
@@ -99,26 +135,27 @@ fn main {
     return
   }
   match args[1] {
+    "-h" | "--help" | "help" => print_usage()
     "list" => cmd_list()
     "modules" => cmd_modules()
     "inspect" =>
       if args.length() >= 3 {
         cmd_inspect(args[2])
       } else {
-        println("Usage: cute inspect <profile>")
+        fail_exit("Usage: cute inspect <profile>")
       }
     "plan" =>
       if args.length() >= 3 {
         cmd_plan(args[2])
       } else {
-        println("Usage: cute plan <profile>")
+        fail_exit("Usage: cute plan <profile>")
       }
     "plan-toml" =>
       if args.length() >= 3 {
         cmd_plan_toml(args[2])
       } else {
-        println("Usage: cute plan-toml <toml-text>")
+        fail_exit("Usage: cute plan-toml <toml-text>")
       }
-    _ => print_usage()
+    other => fail_exit("Error: unknown command '" + other + "'")
   }
 }
