@@ -107,8 +107,27 @@ jobs:
         run: |
           moon run scripts/build_moonbit_modules.mbtx --target native
 
-      - name: Verify v26.15.0 patch stack (executable + libnode + MoonBit js2c overrides)
+      - name: Verify v26.15.0 patch stack (non-destructive js2c overrides + A->B->A reconfigure)
         run: |
+          set -euo pipefail
+
+          assert_not_in_file() {
+            local pattern="$1"
+            local file="$2"
+            test -s "$file"
+            set +e
+            grep -E -e "$pattern" -- "$file"
+            local rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then
+              echo "ERROR: Forbidden pattern '$pattern' matched in $file" >&2
+              exit 1
+            elif [ "$rc" -ne 1 ]; then
+              echo "ERROR: grep failed with rc=$rc while checking $file" >&2
+              exit 1
+            fi
+          }
+
           git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git /tmp/node-upstream
           cd /tmp/node-upstream
           test "$(git rev-parse HEAD)" = "d818f1a89471e73fe9d139b743784b7a9d24224c"
@@ -117,17 +136,31 @@ jobs:
             git apply --check "$p"
             git apply "$p"
           done
+
+          sha256sum lib/punycode.js lib/querystring.js lib/path.js > /tmp/lib_sha_orig.txt
+          git diff lib/ > /tmp/lib_diff_base.txt
+
+          # Phase A: configure without --js2c-override-file (executable)
           python3 ./configure.py --ninja \
             --without-wasi --without-brotli --without-zstd \
             --without-ssl --without-inspector --without-intl \
             --without-npm --without-sqlite --without-ffi --without-amaro \
             --without-lief --without-node-snapshot --without-node-code-cache \
             --disable-single-executable-application
+          test -s out/Release/build.ninja
+          test -s out/Release/obj/node_base.ninja
           test -s node_js2c_excludes.txt
+          test ! -e node_js2c_overrides.txt
           grep -q '^lib/wasi\.js$' node_js2c_excludes.txt
           grep -q '^lib/sqlite\.js$' node_js2c_excludes.txt
           grep -q '^lib/internal/crypto/$' node_js2c_excludes.txt
-          ! grep -E "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
+          assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
+          assert_not_in_file "--override-file|node_js2c_overrides\.txt" out/Release/obj/node_base.ninja
+          diff -u /tmp/lib_diff_base.txt <(git diff lib/)
+          test -z "$(git ls-files --others --exclude-standard lib/)"
+          sha256sum -c /tmp/lib_sha_orig.txt
+
+          # Phase B: reconfigure WITH --js2c-override-file (libnode shared)
           python3 ./configure.py --ninja --shared \
             --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" \
             --without-wasi --without-brotli --without-zstd \
@@ -135,12 +168,36 @@ jobs:
             --without-npm --without-sqlite --without-ffi --without-amaro \
             --without-lief --without-node-snapshot --without-node-code-cache \
             --disable-single-executable-application
+          test -s out/Release/build.ninja
+          test -s out/Release/obj/node_base.ninja
           grep -q 'libnode\.so' out/Release/build.ninja
-          ! grep -E "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
+          assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           test -s node_js2c_overrides.txt
           grep -q '^lib/punycode\.js=' node_js2c_overrides.txt
           grep -q '^lib/querystring\.js=' node_js2c_overrides.txt
           grep -q '^lib/path\.js=' node_js2c_overrides.txt
-          grep -q 'nodecute:moonbit-module:punycode' lib/punycode.js
-          grep -q 'nodecute:moonbit-module:querystring' lib/querystring.js
-          grep -q 'nodecute:moonbit-module:path' lib/path.js
+          grep -q -- '--override-file' out/Release/obj/node_base.ninja
+          grep -q 'node_js2c_overrides\.txt' out/Release/obj/node_base.ninja
+          grep -q 'dist/modules/punycode\.js' out/Release/obj/node_base.ninja
+          grep -q 'dist/modules/querystring\.js' out/Release/obj/node_base.ninja
+          grep -q 'dist/modules/path\.js' out/Release/obj/node_base.ninja
+          # Non-destructive guarantee: upstream lib/*.js must remain untouched
+          diff -u /tmp/lib_diff_base.txt <(git diff lib/)
+          test -z "$(git ls-files --others --exclude-standard lib/)"
+          sha256sum -c /tmp/lib_sha_orig.txt
+
+          # Phase A': reconfigure back WITHOUT --js2c-override-file
+          python3 ./configure.py --ninja --shared \
+            --without-wasi --without-brotli --without-zstd \
+            --without-ssl --without-inspector --without-intl \
+            --without-npm --without-sqlite --without-ffi --without-amaro \
+            --without-lief --without-node-snapshot --without-node-code-cache \
+            --disable-single-executable-application
+          test -s out/Release/build.ninja
+          test -s out/Release/obj/node_base.ninja
+          test ! -e node_js2c_overrides.txt
+          assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
+          assert_not_in_file "--override-file|node_js2c_overrides\.txt|dist/modules/" out/Release/obj/node_base.ninja
+          diff -u /tmp/lib_diff_base.txt <(git diff lib/)
+          test -z "$(git ls-files --others --exclude-standard lib/)"
+          sha256sum -c /tmp/lib_sha_orig.txt
