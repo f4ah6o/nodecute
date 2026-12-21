@@ -14,6 +14,7 @@ on:
       - 'scripts/build_moonbit_modules.mbtx'
       - 'scripts/generate_sdk_manifest.cjs'
       - 'scripts/verify_runtime_plan.cjs'
+      - 'scripts/verify_runtime_plan_regressions.cjs'
       - 'scripts/verify_runtime_plan_test.mbtx'
       - '.github/workflows/moonbit-runtime-verify.yml'
 
@@ -35,6 +36,10 @@ jobs:
             ninja_targets: node
           - name: cute-moonbit-libnode
             profile_toml: profiles/cute-moonbit-libnode.toml
+            mode: libnode-static
+            ninja_targets: libnode embedtest
+          - name: cute-emoon-dsh
+            profile_toml: profiles/cute-emoon-dsh.toml
             mode: libnode-static
             ninja_targets: libnode embedtest
 
@@ -85,8 +90,13 @@ jobs:
 
       - name: Capture upstream Node.js v26.15.0 differential baseline
         run: |
-          node scripts/verify_runtime_plan.cjs --dump-diff /tmp/nodecute-artifacts/upstream-diff.json
+          mkdir -p /tmp/nodecute-diff-cwd
+          node scripts/verify_runtime_plan.cjs \
+            --cwd /tmp/nodecute-diff-cwd \
+            --dump-diff /tmp/nodecute-artifacts/upstream-diff.json \
+            --dump-diff-meta /tmp/nodecute-artifacts/upstream-diff.meta.json
           test -s /tmp/nodecute-artifacts/upstream-diff.json
+          test -s /tmp/nodecute-artifacts/upstream-diff.meta.json
 
       - name: Restore ccache
         uses: actions/cache@v4
@@ -132,6 +142,13 @@ jobs:
           print(' '.join(plan.get('compile_flags', [])))
           PY
           )
+          OVERRIDE_ARGS=$(python3 - "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" << 'PY'
+          import json, sys
+          plan = json.load(open('/tmp/nodecute-artifacts/build-plan.json'))
+          if plan.get('moonbit_replacements'):
+              print(f'--js2c-override-file {sys.argv[1]}')
+          PY
+          )
           if [ -n "$EXTRA_CFLAGS" ]; then
             export CFLAGS="${CFLAGS:-} $EXTRA_CFLAGS"
             export CXXFLAGS="${CXXFLAGS:-} $EXTRA_CFLAGS"
@@ -139,9 +156,7 @@ jobs:
           fi
 
           T0=$(date +%s)
-          python3 ./configure.py --ninja \
-            --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" \
-            $FLAGS 2>&1 | tee /tmp/nodecute-artifacts/configure.log
+          python3 ./configure.py --ninja $OVERRIDE_ARGS $FLAGS 2>&1 | tee /tmp/nodecute-artifacts/configure.log
           T1=$(date +%s)
           cp config.gypi /tmp/nodecute-artifacts/config-${{ matrix.name }}.gypi
 
@@ -181,10 +196,12 @@ jobs:
             test -x out/Release/node
             sha256sum out/Release/node > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
             ./out/Release/node "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" \
+              --cwd /tmp/nodecute-diff-cwd \
               --plan /tmp/nodecute-artifacts/build-plan.json \
               --binary /tmp/node-src/out/Release/node \
               --js2c-file /tmp/node-src/out/Release/gen/node_javascript.cc \
               --diff-against /tmp/nodecute-artifacts/upstream-diff.json \
+              --diff-meta /tmp/nodecute-artifacts/upstream-diff.meta.json \
               --report /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json \
               --evidence-out /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json \
               --source-sha "${{ github.sha }}" \
@@ -218,13 +235,17 @@ jobs:
               --export-list /tmp/nodecute-artifacts/nodecute-napi.dynamic-list \
               --abi "$NODE_ABI"
             cp /tmp/nodecute-sdk/sdk-manifest.json /tmp/nodecute-artifacts/sdk-manifest-${{ matrix.name }}.json
-            STAGED_LIBNODE_A="/tmp/nodecute-sdk/lib/libnode.a"
-            test -s "$STAGED_LIBNODE_A"
-            sha256sum "$STAGED_LIBNODE_A" /tmp/nodecute-sdk/lib/libnode_base.a out/Release/embedtest > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
-            ls -lh "$STAGED_LIBNODE_A" /tmp/nodecute-sdk/lib/libnode_base.a out/Release/embedtest
 
-            # 3. Link, boot, and verify an empty external C++ consumer project purely against /tmp/nodecute-sdk
-            #    and run an A/B link size comparison: -rdynamic baseline vs --gc-sections + --dynamic-list (napi-only).
+            # Relocate SDK to a separate directory and prove external consumer builds purely from manifest
+            rm -rf /tmp/nodecute-sdk-relocated
+            cp -a /tmp/nodecute-sdk /tmp/nodecute-sdk-relocated
+            STAGED_LIBNODE_A="/tmp/nodecute-sdk-relocated/lib/libnode.a"
+            test -s "$STAGED_LIBNODE_A"
+            sha256sum "$STAGED_LIBNODE_A" /tmp/nodecute-sdk-relocated/lib/libnode_base.a out/Release/embedtest > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
+            ls -lh "$STAGED_LIBNODE_A" /tmp/nodecute-sdk-relocated/lib/libnode_base.a out/Release/embedtest
+
+            # 3. Link, boot, and verify an empty external C++ consumer project purely against /tmp/nodecute-sdk-relocated
+            #    using manifest-resolved compile/link flags, archives, and export list.
             rm -rf /tmp/nodecute-ext-consumer
             mkdir -p /tmp/nodecute-ext-consumer
             cat << 'CPP' > /tmp/nodecute-ext-consumer/main.cc
@@ -233,26 +254,39 @@ jobs:
             return node::Start(argc, argv);
           }
           CPP
-            g++ -std=c++20 -O2 -pthread -ffunction-sections -fdata-sections -I/tmp/nodecute-sdk/include \
-              -c /tmp/nodecute-ext-consumer/main.cc -o /tmp/nodecute-ext-consumer/main.o
-            LINK_ARGS=$(python3 - << 'PY'
+            node "$GITHUB_WORKSPACE/scripts/generate_sdk_manifest.cjs" \
+              --print-link-args /tmp/nodecute-sdk-relocated > /tmp/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json
+            COMPILE_ARGS=$(python3 - << 'PY'
           import json
-          m = json.load(open('/tmp/nodecute-sdk/sdk-manifest.json'))
-          archives = [f"/tmp/nodecute-sdk/{p}" for p in m['link_order']]
-          syslibs = m['system_libs']
+          info = json.load(open('/tmp/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json'))
+          print(' '.join(info['compileFlags']))
+          PY
+            )
+            BASE_LINK_ARGS=$(python3 - << 'PY'
+          import json
+          info = json.load(open('/tmp/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json'))
+          archives = info['archives']
+          syslibs = info['systemLibs']
           print(' '.join(['-Wl,--start-group'] + archives + ['-Wl,--end-group'] + syslibs))
           PY
             )
+            OPT_LINK_ARGS=$(python3 - << 'PY'
+          import json
+          info = json.load(open('/tmp/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json'))
+          print(' '.join(info['fullLinkArgs']))
+          PY
+            )
+            g++ -std=c++20 -O2 -pthread $COMPILE_ARGS \
+              -c /tmp/nodecute-ext-consumer/main.cc -o /tmp/nodecute-ext-consumer/main.o
             # Baseline A: -rdynamic (no --gc-sections, exports every C++ symbol)
             g++ -pthread -rdynamic /tmp/nodecute-ext-consumer/main.o \
-              $LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer-rdynamic
+              $BASE_LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer-rdynamic
             cp /tmp/nodecute-ext-consumer/consumer-rdynamic /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped
             strip --strip-unneeded /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped
 
-            # Optimized B: --gc-sections + --dynamic-list=nodecute-napi.dynamic-list (napi-only)
-            g++ -pthread -Wl,--gc-sections -Wl,--dynamic-list=/tmp/nodecute-sdk/lib/nodecute-napi.dynamic-list \
-              /tmp/nodecute-ext-consumer/main.o \
-              $LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer
+            # Optimized B: manifest-resolved flags (--gc-sections + --dynamic-list=<relocated-sdk>/lib/nodecute-napi.dynamic-list)
+            g++ -pthread /tmp/nodecute-ext-consumer/main.o \
+              $OPT_LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer
             cp /tmp/nodecute-ext-consumer/consumer /tmp/nodecute-ext-consumer/consumer.stripped
             strip --strip-unneeded /tmp/nodecute-ext-consumer/consumer.stripped
 
@@ -304,11 +338,19 @@ jobs:
           }
           NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)
           C_ADDON
-            gcc -shared -fPIC -O2 -I/tmp/nodecute-sdk/include \
+            gcc -shared -fPIC -O2 -I/tmp/nodecute-sdk-relocated/include \
               /tmp/nodecute-ext-consumer/addon.c -o /tmp/nodecute-ext-consumer/addon.node
             ADDON_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const a=require('/tmp/nodecute-ext-consumer/addon.node'); if(a.add(19,23)!==42) process.exit(2); console.log('napi_addon_ok=42');")
             echo "N-API addon E2E output: $ADDON_OUT"
             test "$ADDON_OUT" = "napi_addon_ok=42"
+
+            # Verify Zstd compress/decompress roundtrip on DSH profiles where zstd is included
+            HAS_ZSTD=$(python3 -c "import json; p=json.load(open('/tmp/nodecute-artifacts/build-plan.json')); print('1' if 'zstd' in p['included_capabilities'] else '0')")
+            if [ "$HAS_ZSTD" = "1" ]; then
+              ZSTD_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const z=require('node:zlib'),assert=require('node:assert/strict'); const b=Buffer.from('{\"session\":\"dsh\"}\\n'); const c=z.zstdCompressSync(b,{params:{[z.constants.ZSTD_c_checksumFlag]:1}}); assert.deepEqual(z.zstdDecompressSync(c),b); console.log('zstd_ok='+process.versions.zstd);")
+              echo "Zstd E2E output: $ZSTD_OUT"
+              echo "$ZSTD_OUT" | grep -q '^zstd_ok='
+            fi
 
             EXT_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const p=require('node:path'),q=require('node:querystring'),u=require('node:punycode'),s=require('node:string_decoder'); console.log(JSON.stringify({v:process.version,p:p.posix.join('/a','b'),q:q.escape('日本語'),u:u.toASCII('日本語.jp'),s:new s.StringDecoder('utf8').end(Buffer.from('ok'))}));")
             echo "External consumer output: $EXT_OUT"
@@ -323,7 +365,7 @@ jobs:
           assert data['q'] == '%E6%97%A5%E6%9C%AC%E8%AA%9E', data
           assert data['u'] == 'xn--wgv71a119e.jp', data
           assert data['s'] == 'ok', data
-          manifest_sha = hashlib.sha256(open('/tmp/nodecute-sdk/sdk-manifest.json', 'rb').read()).hexdigest()
+          manifest_sha = hashlib.sha256(open('/tmp/nodecute-sdk-relocated/sdk-manifest.json', 'rb').read()).hexdigest()
           bin_bytes = open('/tmp/nodecute-ext-consumer/consumer', 'rb').read()
           bin_sha = hashlib.sha256(bin_bytes).hexdigest()
           base_bytes = os.path.getsize('/tmp/nodecute-ext-consumer/consumer-rdynamic')
@@ -367,21 +409,23 @@ jobs:
               json.dump(res, f, indent=2)
           PY
 
-            # 4. Run embedtest separately for full BuildPlan + 5-section differential verification
+            # 4. Run embedtest separately for full BuildPlan + 5-section differential verification under exact shared cwd
             EMBED_JS=$(python3 - "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" "$STAGED_LIBNODE_A" "${{ matrix.name }}" "${{ github.sha }}" "$PR_HEAD_SHA" "${{ github.run_id }}" "${{ github.run_attempt }}" << 'PY'
           import json, os, sys
           script_path, libnode_a, name, sha, pr_sha, run_id, run_attempt = (
               sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
           )
           opts = {
+              "cwd": "/tmp/nodecute-diff-cwd",
               "planPath": "/tmp/nodecute-artifacts/build-plan.json",
               "binaryPath": libnode_a,
               "js2cFile": "/tmp/node-src/out/Release/gen/node_javascript.cc",
               "diffAgainst": "/tmp/nodecute-artifacts/upstream-diff.json",
+              "diffMeta": "/tmp/nodecute-artifacts/upstream-diff.meta.json",
               "reportPath": f"/tmp/nodecute-artifacts/verify-report-{name}.json",
               "evidenceOut": f"/tmp/nodecute-artifacts/integration-evidence-{name}.json",
-              "sdkManifest": f"/tmp/nodecute-artifacts/sdk-manifest-{name}.json",
-              "sdkRoot": "/tmp/nodecute-sdk",
+              "sdkManifest": "/tmp/nodecute-sdk-relocated/sdk-manifest.json",
+              "sdkRoot": "/tmp/nodecute-sdk-relocated",
               "externalConsumerResult": f"/tmp/nodecute-artifacts/external-consumer-result-{name}.json",
               "sourceSha": sha,
               "prHeadSha": pr_sha,
@@ -390,7 +434,7 @@ jobs:
               "mode": "libnode-static",
               "throwOnFail": True,
           }
-          print(f"require({json.dumps(script_path)}).runVerification({json.dumps(opts)});")
+          print(f"process.chdir('/tmp/nodecute-diff-cwd'); require({json.dumps(script_path)}).runVerification({json.dumps(opts)});")
           PY
             )
             ./out/Release/embedtest "$EMBED_JS"

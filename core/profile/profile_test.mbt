@@ -158,4 +158,13 @@ test "parse_toml supports export_policy, gc_sections, and string lto modes" {
     #|[build]
     #|lto = "ultra"
   assert_true(@profile.parse_toml(bad_lto, "x") is Err(InvalidValue(_, "lto", _)))
+
+  let bad_os =
+    #|[upstream]
+    #|version = "v26.15.0"
+    #|commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    #|[target]
+    #|os = "freebsd"
+    #|arch = "amd64"
+  assert_true(@profile.parse_toml(bad_os, "x") is Err(InvalidValue(_, "os", _)))
 }

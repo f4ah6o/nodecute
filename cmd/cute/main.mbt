@@ -104,7 +104,7 @@ fn print_usage() -> Unit {
   println("  cute emit-exports <elf|macho> <policy>  Emit linker export list (none | napi-only)")
   println("  cute analyze <app-dir> [--profile-name <name>] [--json]  Analyze app and emit minimal cute.toml")
   println("")
-  println("Built-in profiles: upstream-full, upstream-minimal, cute-minimal, cute-p1-minimal, cute-p1-libnode, cute-desktop, cute-emoon, cute-moonbit-minimal, cute-moonbit-libnode, cute-cli")
+  println("Built-in profiles: upstream-full, upstream-minimal, cute-minimal, cute-p1-minimal, cute-p1-libnode, cute-desktop, cute-emoon, cute-emoon-dsh, cute-moonbit-minimal, cute-moonbit-libnode, cute-cli")
 }
 
 ///|

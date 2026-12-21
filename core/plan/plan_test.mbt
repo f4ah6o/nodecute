@@ -204,7 +204,7 @@ test "BuildPlan::from_json_string enforces strict lockfile schema and consistenc
   let names = [
     "upstream-full", "upstream-minimal", "cute-minimal", "cute-p1-minimal",
     "cute-p1-libnode", "cute-desktop", "cute-cli", "cute-emoon",
-    "cute-moonbit-minimal", "cute-moonbit-libnode",
+    "cute-emoon-dsh", "cute-moonbit-minimal", "cute-moonbit-libnode",
   ]
   for name in names {
     let prof = @plan.builtin_profile(name).unwrap()
@@ -325,4 +325,67 @@ test "M1 export_policy, gc_sections, and ELF/Mach-O N-API export lists" {
   ])
   assert_false(darwin_bp.configure_flags.contains("--enable-lto"))
   assert_eq(darwin_bp.verify_consistency(reg), Ok(()))
+}
+
+///|
+/// Verify cute-emoon-dsh matches emoon's dsh_profile.py derivation: base cute-emoon,
+/// zstd included without --without-zstd, brotli excluded with --without-brotli,
+/// libnode-static, napi-only, gc_sections, and no MoonBit module replacements.
+test "cute-emoon-dsh includes zstd without --without-zstd and keeps cute-emoon link policy" {
+  let reg = @capability.v26_15_0_registry()
+  let prof = @plan.builtin_profile("cute-emoon-dsh").unwrap()
+  let res = @resolver.resolve(reg, prof).unwrap()
+  let plan = @plan.build_plan(reg, res)
+  assert_eq(plan.profile_name, "cute-emoon-dsh")
+  assert_eq(plan.build_mode, "libnode-static")
+  assert_eq(plan.export_policy, "napi-only")
+  assert_true(plan.gc_sections)
+  assert_eq(plan.lto, "none")
+  assert_eq(plan.moonbit_replacements, [])
+  assert_true(plan.included_capabilities.contains("zstd"))
+  assert_false(plan.excluded_capabilities.contains("zstd"))
+  assert_false(plan.configure_flags.contains("--without-zstd"))
+  assert_true(plan.excluded_capabilities.contains("brotli"))
+  assert_true(plan.configure_flags.contains("--without-brotli"))
+  assert_eq(plan.compile_flags, ["-ffunction-sections", "-fdata-sections"])
+  assert_eq(plan.link_flags, [
+    "-Wl,--gc-sections",
+    "-Wl,--dynamic-list=nodecute-napi.dynamic-list",
+  ])
+  assert_eq(plan.verify_consistency(reg), Ok(()))
+}
+
+///|
+/// Verify BuildPlan::verify_consistency rejects mutated compile_flags/link_flags,
+/// unknown target OS, and unsupported LTO modes (parity with JS validateBuildPlan).
+test "BuildPlan::verify_consistency rejects #15 flag mutation, unknown OS, and bad LTO" {
+  let reg = @capability.v26_15_0_registry()
+  let prof = @plan.builtin_profile("cute-emoon-dsh").unwrap()
+  let bp = @plan.build_plan(reg, @resolver.resolve(reg, prof).unwrap())
+
+  let mutated_flags : @plan.BuildPlan = {
+    ..bp,
+    compile_flags: [],
+    link_flags: ["-rdynamic"],
+  }
+  match mutated_flags.verify_consistency(reg) {
+    Ok(_) => fail("expected mutated compile_flags/link_flags to be rejected")
+    Err(errs) => {
+      let joined = errs.join("\n")
+      assert_true(joined.contains("compile_flags mismatch"))
+      assert_true(joined.contains("link_flags mismatch"))
+    }
+  }
+
+  let bad_os : @plan.BuildPlan = { ..bp, target: "solaris-amd64" }
+  match bad_os.verify_consistency(reg) {
+    Ok(_) => fail("expected unknown target OS to be rejected")
+    Err(errs) => assert_true(errs.join("\n").contains("unsupported target os"))
+  }
+
+  let bad_lto : @plan.BuildPlan = { ..bp, lto: "fat" }
+  match bad_lto.verify_consistency(reg) {
+    Ok(_) => fail("expected unsupported lto mode to be rejected")
+    Err(errs) => assert_true(errs.join("\n").contains("unknown lto mode"))
+  }
 }

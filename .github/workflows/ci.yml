@@ -54,10 +54,12 @@ jobs:
           "$CUTE_BIN" plan cute-moonbit-minimal
           "$CUTE_BIN" plan cute-moonbit-libnode
           "$CUTE_BIN" plan cute-emoon
+          "$CUTE_BIN" plan cute-emoon-dsh
           "$CUTE_BIN" emit-exports elf napi-only | grep -q 'napi_\*;'
           "$CUTE_BIN" emit-exports macho napi-only | grep -q '_node_module_register'
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-p1-libnode.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-emoon.toml)"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-emoon-dsh.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-minimal.toml)"
           # Smoke test `cute analyze` end-to-end on a synthetic app directory
@@ -70,7 +72,10 @@ jobs:
           "$CUTE_BIN" analyze --app-dir /tmp/cute-analyze-smoke --profile-name custom-smoke --json | grep -q '"export_policy": "none"'
           rm -rf /tmp/cute-analyze-smoke /tmp/cute-analyze-smoke.toml /tmp/cute-analyze-smoke-plan.json
           node --check scripts/verify_runtime_plan.cjs
+          node --check scripts/generate_sdk_manifest.cjs
+          node --check scripts/verify_runtime_plan_regressions.cjs
           moon run scripts/verify_runtime_plan_test.mbtx --target native
+          node scripts/verify_runtime_plan_regressions.cjs
           # Verify CLI errors exit non-zero and write diagnostics to stderr (not stdout)
           set +e
           "$CUTE_BIN" plan nonexistent-profile > /tmp/cute-out.txt 2> /tmp/cute-err.txt

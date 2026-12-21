@@ -105,6 +105,36 @@ pub fn BuildPlan::verify_consistency(
   }
   if self.target == "" {
     errors.push("target must be a non-empty string")
+  } else {
+    let parts : Array[String] = []
+    for p in self.target.split("-") {
+      parts.push(p.to_owned())
+    }
+    if parts.length() != 2 {
+      errors.push(
+        "invalid target triple '" + self.target + "' (expected '<os>-<arch>')",
+      )
+    } else {
+      let os = parts[0]
+      let arch = parts[1]
+      if os != "linux" && os != "darwin" {
+        errors.push(
+          "unsupported target os '" + os + "' in target '" + self.target + "'",
+        )
+      }
+      if arch != "amd64" &&
+        arch != "x64" &&
+        arch != "arm64" &&
+        arch != "aarch64" {
+        errors.push(
+          "unsupported target arch '" +
+          arch +
+          "' in target '" +
+          self.target +
+          "'",
+        )
+      }
+    }
   }
   if self.upstream_tag != reg.upstream_tag {
     errors.push(
@@ -1069,6 +1099,29 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         exclude_caps: [
           "inspector", "sqlite", "ffi", "amaro", "lief", "sea", "npm",
           "snapshot", "code_cache", "wasi", "brotli", "zstd",
+        ],
+        replace_modules: [],
+        shared: false,
+        static_lib: true,
+        intl_mode: "small-icu",
+        lto: false,
+        lto_mode: "none",
+        export_policy: "napi-only",
+        gc_sections: true,
+        strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: true,
+      })
+    "cute-emoon-dsh" =>
+      Some({
+        name: "cute-emoon-dsh",
+        include_caps: [
+          "core", "filesystem", "networking", "dns", "http", "http2", "crypto",
+          "tls", "compression", "subprocess", "workers", "intl", "zstd",
+        ],
+        exclude_caps: [
+          "inspector", "sqlite", "ffi", "amaro", "lief", "sea", "npm",
+          "snapshot", "code_cache", "wasi", "brotli",
         ],
         replace_modules: [],
         shared: false,

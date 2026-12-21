@@ -335,13 +335,31 @@ pub fn parse_toml(
         }
       ("target", "os") =>
         match parse_quoted_string(val) {
-          Some(v) => target_os = v
-          None => return Err(InvalidValue(line_num, key, "expected quoted string"))
+          Some("linux") => target_os = "linux"
+          Some("darwin") => target_os = "darwin"
+          _ =>
+            return Err(
+              InvalidValue(
+                line_num,
+                key,
+                "expected \"linux\" or \"darwin\"",
+              ),
+            )
         }
       ("target", "arch") =>
         match parse_quoted_string(val) {
-          Some(v) => target_arch = v
-          None => return Err(InvalidValue(line_num, key, "expected quoted string"))
+          Some("amd64") => target_arch = "amd64"
+          Some("x64") => target_arch = "x64"
+          Some("arm64") => target_arch = "arm64"
+          Some("aarch64") => target_arch = "aarch64"
+          _ =>
+            return Err(
+              InvalidValue(
+                line_num,
+                key,
+                "expected \"amd64\", \"x64\", \"arm64\", or \"aarch64\"",
+              ),
+            )
         }
       ("capabilities", "include") =>
         match parse_string_array(val) {

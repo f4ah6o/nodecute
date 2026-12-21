@@ -2,15 +2,26 @@
 'use strict';
 
 /**
- * Stage a standalone static libnode SDK directory (lib/*.a + include/ + sdk-manifest.json)
- * from a nodecute static build so an independent empty external consumer project
- * can compile, link, boot, and verify without touching the Node.js source tree.
+ * Stage a standalone static libnode SDK directory (lib/*.a + include/ + build-plan.json +
+ * export list + sdk-manifest.json) from a nodecute static build so an independent empty
+ * external consumer project can compile, link, boot, and verify from any relocated path
+ * without touching the Node.js source tree.
  */
 
 const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const {
+  validateBuildPlan,
+  parseTargetTriple,
+  normalizeArch,
+  expectedExportListFilename,
+  expectedExportListContent,
+  matchesExportListContent,
+  isSafeRelativePosixPath,
+  isPathInsideRoot,
+} = require('./verify_runtime_plan.cjs');
 
 function readArchiveMagic(filePath) {
   const fd = fs.openSync(filePath, 'r');
@@ -90,12 +101,6 @@ function sha256File(filePath) {
   };
 }
 
-function normalizeArch(raw) {
-  if (raw === 'amd64' || raw === 'x86_64' || raw === 'x64') return 'x64';
-  if (raw === 'arm64' || raw === 'aarch64') return 'arm64';
-  return raw;
-}
-
 function copyTree(srcDir, dstDir) {
   if (!fs.existsSync(srcDir)) return;
   fs.mkdirSync(dstDir, { recursive: true });
@@ -108,6 +113,129 @@ function copyTree(srcDir, dstDir) {
       fs.copyFileSync(srcPath, dstPath);
     }
   }
+}
+
+/**
+ * Resolve target OS and arch strictly from plan.target (never silently falling back
+ * to host process.platform / process.arch). Optional explicit overrides must agree.
+ */
+function resolveTargetPlatform(plan, opts = {}) {
+  const parsed = parseTargetTriple(plan.target);
+  if (!parsed.ok) {
+    throw new Error(`invalid plan.target: ${parsed.error}`);
+  }
+  if (opts.targetOs && opts.targetOs !== parsed.os) {
+    throw new Error(`--target-os '${opts.targetOs}' conflicts with plan.target os '${parsed.os}'`);
+  }
+  if (opts.targetArch) {
+    const normOverride = normalizeArch(opts.targetArch);
+    if (normOverride !== parsed.arch) {
+      throw new Error(`--target-arch '${opts.targetArch}' conflicts with plan.target arch '${parsed.arch}'`);
+    }
+  }
+  return { os: parsed.os, arch: parsed.arch };
+}
+
+/**
+ * Resolve complete C++ compile and link arguments purely from a (possibly relocated)
+ * SDK directory's sdk-manifest.json. All archive, include, and export-list paths are
+ * resolved strictly relative to sdkRoot and checked against traversal.
+ */
+function resolveSdkLinkArgs(sdkRootInput) {
+  const sdkRoot = path.resolve(sdkRootInput);
+  const manifestPath = path.join(sdkRoot, 'sdk-manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`missing sdk-manifest.json in ${sdkRoot}`);
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (!manifest || manifest.schemaVersion !== 1) {
+    throw new Error(`unsupported sdk-manifest.json schemaVersion in ${manifestPath}`);
+  }
+
+  const parsedTarget = parseTargetTriple(manifest.target);
+  if (!parsedTarget.ok) {
+    throw new Error(`invalid manifest.target: ${parsedTarget.error}`);
+  }
+  if (manifest.os !== parsedTarget.os || manifest.arch !== parsedTarget.arch) {
+    throw new Error(
+      `manifest os/arch (${manifest.os}/${manifest.arch}) conflicts with target '${manifest.target}'`,
+    );
+  }
+
+  const includeDir = path.join(sdkRoot, 'include');
+  const compileFlags = Array.isArray(manifest.compile_flags) ? [...manifest.compile_flags] : [];
+  const rawLinkFlags = Array.isArray(manifest.link_flags) ? [...manifest.link_flags] : [];
+
+  let resolvedExportList = null;
+  if (manifest.export_policy === 'napi-only') {
+    const expectedRel = path.posix.join('lib', expectedExportListFilename(manifest.os, 'napi-only'));
+    if (!isSafeRelativePosixPath(manifest.export_list_path)) {
+      throw new Error(`invalid export_list_path in sdk-manifest: '${manifest.export_list_path}'`);
+    }
+    if (manifest.export_list_path !== expectedRel) {
+      throw new Error(
+        `export_list_path '${manifest.export_list_path}' != expected '${expectedRel}' for ${manifest.os}/napi-only`,
+      );
+    }
+    resolvedExportList = path.resolve(sdkRoot, manifest.export_list_path);
+    if (!isPathInsideRoot(sdkRoot, resolvedExportList) || !fs.existsSync(resolvedExportList)) {
+      throw new Error(`export list missing or escapes sdkRoot: ${resolvedExportList}`);
+    }
+    const expText = fs.readFileSync(resolvedExportList, 'utf8');
+    if (!matchesExportListContent(expText, manifest.os, 'napi-only')) {
+      throw new Error(`export list body mismatch in ${resolvedExportList}`);
+    }
+  } else if (Object.prototype.hasOwnProperty.call(manifest, 'export_list_path')) {
+    throw new Error(`unexpected export_list_path for export_policy '${manifest.export_policy}'`);
+  }
+
+  const linkFlags = rawLinkFlags.map((flag) => {
+    if (flag === '-Wl,--dynamic-list=nodecute-napi.dynamic-list') {
+      if (!resolvedExportList) throw new Error('manifest link_flags references dynamic-list without export_list_path');
+      return `-Wl,--dynamic-list=${resolvedExportList}`;
+    }
+    if (flag === '-Wl,-exported_symbols_list,nodecute-napi.exported-symbols') {
+      if (!resolvedExportList) {
+        throw new Error('manifest link_flags references exported_symbols_list without export_list_path');
+      }
+      return `-Wl,-exported_symbols_list,${resolvedExportList}`;
+    }
+    return flag;
+  });
+
+  if (!Array.isArray(manifest.link_order) || manifest.link_order.length === 0) {
+    throw new Error('sdk-manifest link_order must be non-empty');
+  }
+  const archives = manifest.link_order.map((rel) => {
+    if (!isSafeRelativePosixPath(rel)) {
+      throw new Error(`invalid archive relative path in link_order: '${rel}'`);
+    }
+    const abs = path.resolve(sdkRoot, rel);
+    if (!isPathInsideRoot(sdkRoot, abs) || !fs.existsSync(abs)) {
+      throw new Error(`archive missing or escapes sdkRoot: ${abs}`);
+    }
+    return abs;
+  });
+  const systemLibs = Array.isArray(manifest.system_libs) ? [...manifest.system_libs] : [];
+  const groupedArchives =
+    manifest.os === 'darwin'
+      ? [...archives, ...systemLibs]
+      : ['-Wl,--start-group', ...archives, '-Wl,--end-group', ...systemLibs];
+
+  return {
+    sdkRoot,
+    manifestPath,
+    os: manifest.os,
+    arch: manifest.arch,
+    profile: manifest.profile,
+    includeDir,
+    compileFlags: [`-I${includeDir}`, ...compileFlags],
+    linkFlags,
+    archives,
+    systemLibs,
+    exportListPath: resolvedExportList,
+    fullLinkArgs: [...linkFlags, ...groupedArchives],
+  };
 }
 
 function parseArgs(argv) {
@@ -123,17 +251,29 @@ function parseArgs(argv) {
     else if (k === '--sdk-out') opts.sdkOut = v;
     else if (k === '--abi') opts.abi = v;
     else if (k === '--export-list') opts.exportList = v;
+    else if (k === '--target-os') opts.targetOs = v;
+    else if (k === '--target-arch') opts.targetArch = v;
+    else if (k === '--print-link-args') opts.printLinkArgs = v;
     else throw new Error(`unknown option ${k}`);
   }
   return opts;
 }
 
-function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const plan = JSON.parse(fs.readFileSync(opts.planPath, 'utf8'));
+function stageSdk(opts) {
+  const planBuf = fs.readFileSync(opts.planPath);
+  const plan = JSON.parse(planBuf.toString('utf8'));
+  const planErrors = validateBuildPlan(plan);
+  if (planErrors.length > 0) {
+    throw new Error(`invalid BuildPlan '${opts.planPath}': ${planErrors.join('; ')}`);
+  }
+  if (plan.build_mode !== 'libnode-static') {
+    throw new Error(`generate_sdk_manifest requires build_mode='libnode-static', got '${plan.build_mode}'`);
+  }
+
+  const targetPlatform = resolveTargetPlatform(plan, opts);
   const outRelease = path.join(opts.nodeSrc, 'out', 'Release');
   const inputsRaw = fs.readFileSync(opts.ninjaInputs, 'utf8').split(/\r?\n/).filter(Boolean);
-  const linkCmdRaw = fs.existsSync(opts.ninjaLinkCmd)
+  const linkCmdRaw = opts.ninjaLinkCmd && fs.existsSync(opts.ninjaLinkCmd)
     ? fs.readFileSync(opts.ninjaLinkCmd, 'utf8')
     : '';
 
@@ -142,6 +282,15 @@ function main() {
   fs.rmSync(opts.sdkOut, { recursive: true, force: true });
   fs.mkdirSync(sdkLibDir, { recursive: true });
   fs.mkdirSync(sdkIncDir, { recursive: true });
+
+  // Copy exact raw BuildPlan snapshot into SDK root so consumers can verify plan bytes.
+  const buildPlanRelPath = 'build-plan.json';
+  const buildPlanDst = path.join(opts.sdkOut, buildPlanRelPath);
+  fs.writeFileSync(buildPlanDst, planBuf);
+  const buildPlanHash = {
+    sha256: crypto.createHash('sha256').update(planBuf).digest('hex'),
+    bytes: planBuf.length,
+  };
 
   // Copy public C/C++ headers required for `#include "node.h"`
   for (const hdr of [
@@ -237,7 +386,8 @@ function main() {
       systemLibs.push(tok);
     }
   }
-  for (const fallback of ['-lpthread', '-ldl', '-lm']) {
+  const fallbackLibs = targetPlatform.os === 'darwin' ? ['-lpthread', '-lm'] : ['-lpthread', '-ldl', '-lm'];
+  for (const fallback of fallbackLibs) {
     if (!seenLibs.has(fallback)) {
       seenLibs.add(fallback);
       systemLibs.push(fallback);
@@ -248,21 +398,39 @@ function main() {
     (h) => fs.existsSync(path.join(opts.sdkOut, h)),
   );
 
-  // Stage linker export list (e.g. nodecute-napi.dynamic-list) when provided or required by export_policy
+  // Stage linker export list using target OS (never host process.platform).
   let exportListRelPath = null;
-  const exportPolicy = plan.export_policy || 'full';
-  if (opts.exportList && fs.existsSync(opts.exportList)) {
-    const base = path.basename(opts.exportList);
-    exportListRelPath = path.posix.join('lib', base);
-    fs.copyFileSync(opts.exportList, path.join(opts.sdkOut, exportListRelPath));
+  let exportListHash = null;
+  const exportPolicy = plan.export_policy;
+  if (opts.exportList) {
+    if (!fs.existsSync(opts.exportList)) {
+      throw new Error(`--export-list file not found: ${opts.exportList}`);
+    }
+    if (exportPolicy !== 'napi-only') {
+      throw new Error(`--export-list is forbidden when plan.export_policy='${exportPolicy}'`);
+    }
+    const expectedName = expectedExportListFilename(targetPlatform.os, 'napi-only');
+    const actualBase = path.basename(opts.exportList);
+    if (actualBase !== expectedName) {
+      throw new Error(
+        `--export-list filename '${actualBase}' does not match expected '${expectedName}' for target os '${targetPlatform.os}'`,
+      );
+    }
+    const expText = fs.readFileSync(opts.exportList, 'utf8');
+    if (!matchesExportListContent(expText, targetPlatform.os, 'napi-only')) {
+      throw new Error(`--export-list body mismatch for ${targetPlatform.os}/napi-only`);
+    }
+    exportListRelPath = path.posix.join('lib', expectedName);
+    const dst = path.join(opts.sdkOut, exportListRelPath);
+    fs.copyFileSync(opts.exportList, dst);
+    exportListHash = sha256File(dst);
   } else if (exportPolicy === 'napi-only') {
-    const isDarwin = process.platform === 'darwin';
-    const fname = isDarwin ? 'nodecute-napi.exported-symbols' : 'nodecute-napi.dynamic-list';
+    const fname = expectedExportListFilename(targetPlatform.os, 'napi-only');
+    const content = expectedExportListContent(targetPlatform.os, 'napi-only');
     exportListRelPath = path.posix.join('lib', fname);
-    const content = isDarwin
-      ? '# Generated by nodecute (export_policy = "napi-only")\n_main\n_napi_*\n_node_api_*\n_node_module_register\n'
-      : '/* Generated by nodecute (export_policy = "napi-only") */\n{\n  napi_*;\n  node_api_*;\n  node_module_register;\n};\n';
-    fs.writeFileSync(path.join(opts.sdkOut, exportListRelPath), content, 'utf8');
+    const dst = path.join(opts.sdkOut, exportListRelPath);
+    fs.writeFileSync(dst, content, 'utf8');
+    exportListHash = sha256File(dst);
   }
 
   const manifest = {
@@ -270,19 +438,28 @@ function main() {
     profile: plan.profile,
     build_mode: plan.build_mode,
     target: plan.target,
-    os: process.platform === 'darwin' ? 'darwin' : 'linux',
-    arch: normalizeArch(process.arch),
+    os: targetPlatform.os,
+    arch: targetPlatform.arch,
     abi: String(opts.abi || process.versions.modules || ''),
     upstream_tag: plan.upstream_tag,
     upstream_commit: plan.upstream_commit,
     configure_flags: plan.configure_flags,
     patches: plan.patches,
     export_policy: exportPolicy,
-    gc_sections: Boolean(plan.gc_sections),
-    lto: plan.lto || 'none',
-    compile_flags: Array.isArray(plan.compile_flags) ? plan.compile_flags : [],
-    link_flags: Array.isArray(plan.link_flags) ? plan.link_flags : [],
-    ...(exportListRelPath ? { export_list_path: exportListRelPath } : {}),
+    gc_sections: plan.gc_sections,
+    lto: plan.lto,
+    compile_flags: plan.compile_flags,
+    link_flags: plan.link_flags,
+    build_plan_path: buildPlanRelPath,
+    build_plan_sha256: buildPlanHash.sha256,
+    build_plan_bytes: buildPlanHash.bytes,
+    ...(exportListRelPath
+      ? {
+          export_list_path: exportListRelPath,
+          export_list_sha256: exportListHash.sha256,
+          export_list_bytes: exportListHash.bytes,
+        }
+      : {}),
     headers,
     link_order: linkOrder,
     system_libs: systemLibs,
@@ -293,8 +470,18 @@ function main() {
   const manifestPath = path.join(opts.sdkOut, 'sdk-manifest.json');
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   console.log(
-    `[nodecute-sdk] staged ${archives.length} archives (${materializedThinCount} thin materialized) + ${headers.length} key headers -> ${manifestPath}`,
+    `[nodecute-sdk] staged ${archives.length} archives (${materializedThinCount} thin materialized) + ${headers.length} key headers (target=${targetPlatform.os}/${targetPlatform.arch}) -> ${manifestPath}`,
   );
+  return { manifest, manifestPath };
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.printLinkArgs) {
+    console.log(JSON.stringify(resolveSdkLinkArgs(opts.printLinkArgs), null, 2));
+    return;
+  }
+  stageSdk(opts);
 }
 
 if (require.main === module) {
@@ -310,4 +497,7 @@ module.exports = {
   isThinArchive,
   hasRegularArchiveMagic,
   stageArchive,
+  resolveTargetPlatform,
+  resolveSdkLinkArgs,
+  stageSdk,
 };
