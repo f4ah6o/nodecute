@@ -256,20 +256,67 @@ jobs:
             cp /tmp/nodecute-ext-consumer/consumer /tmp/nodecute-ext-consumer/consumer.stripped
             strip --strip-unneeded /tmp/nodecute-ext-consumer/consumer.stripped
 
-            # Verify N-API symbols remain dynamically exported in optimized binary
-            nm -D --defined-only /tmp/nodecute-ext-consumer/consumer | grep -q ' node_module_register$'
-            nm -D --defined-only /tmp/nodecute-ext-consumer/consumer | grep -q ' napi_create_object$'
+            # Verify full N-API dynamic symbol set parity (zero missing symbols vs -rdynamic)
+            nm -D --defined-only /tmp/nodecute-ext-consumer/consumer-rdynamic \
+              | awk '{print $3}' | grep -E '^(napi_|node_api_|node_module_register)' | sort -u \
+              > /tmp/nodecute-artifacts/napi-syms-rdynamic.txt
+            nm -D --defined-only /tmp/nodecute-ext-consumer/consumer \
+              | awk '{print $3}' | grep -E '^(napi_|node_api_|node_module_register)' | sort -u \
+              > /tmp/nodecute-artifacts/napi-syms-opt.txt
+            NAPI_BASE=$(wc -l < /tmp/nodecute-artifacts/napi-syms-rdynamic.txt)
+            NAPI_OPT=$(wc -l < /tmp/nodecute-artifacts/napi-syms-opt.txt)
+            comm -23 /tmp/nodecute-artifacts/napi-syms-rdynamic.txt /tmp/nodecute-artifacts/napi-syms-opt.txt \
+              > /tmp/nodecute-artifacts/napi-syms-missing.txt
+            NAPI_MISSING=$(wc -l < /tmp/nodecute-artifacts/napi-syms-missing.txt)
+            echo "N-API exported symbols: rdynamic=$NAPI_BASE vs napi-only+gc=$NAPI_OPT (missing=$NAPI_MISSING)"
+            test "$NAPI_BASE" -gt 0
+            if [ "$NAPI_MISSING" -ne 0 ]; then
+              echo "ERROR: Missing N-API symbols in napi-only+gc binary:" >&2
+              cat /tmp/nodecute-artifacts/napi-syms-missing.txt >&2
+              exit 1
+            fi
+            diff -u /tmp/nodecute-artifacts/napi-syms-rdynamic.txt /tmp/nodecute-artifacts/napi-syms-opt.txt
             DYNSYM_BASE=$(nm -D --defined-only /tmp/nodecute-ext-consumer/consumer-rdynamic | wc -l)
             DYNSYM_OPT=$(nm -D --defined-only /tmp/nodecute-ext-consumer/consumer | wc -l)
             echo "A/B dynamic symbols: rdynamic=$DYNSYM_BASE vs napi-only+gc=$DYNSYM_OPT"
             ls -lh /tmp/nodecute-ext-consumer/consumer-rdynamic /tmp/nodecute-ext-consumer/consumer \
               /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped /tmp/nodecute-ext-consumer/consumer.stripped
 
+            # Compile and load a minimal C Node-API native addon (.node) against optimized consumer E2E
+            cat << 'C_ADDON' > /tmp/nodecute-ext-consumer/addon.c
+          #include <node_api.h>
+          static napi_value Add(napi_env env, napi_callback_info info) {
+            size_t argc = 2;
+            napi_value args[2];
+            napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+            int32_t a = 0, b = 0;
+            napi_get_value_int32(env, args[0], &a);
+            napi_get_value_int32(env, args[1], &b);
+            napi_value out;
+            napi_create_int32(env, a + b, &out);
+            return out;
+          }
+          static napi_value Init(napi_env env, napi_value exports) {
+            napi_value fn;
+            napi_create_function(env, NULL, 0, Add, NULL, &fn);
+            napi_set_named_property(env, exports, "add", fn);
+            return exports;
+          }
+          NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)
+          C_ADDON
+            gcc -shared -fPIC -O2 -I/tmp/nodecute-sdk/include \
+              /tmp/nodecute-ext-consumer/addon.c -o /tmp/nodecute-ext-consumer/addon.node
+            ADDON_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const a=require('/tmp/nodecute-ext-consumer/addon.node'); if(a.add(19,23)!==42) process.exit(2); console.log('napi_addon_ok=42');")
+            echo "N-API addon E2E output: $ADDON_OUT"
+            test "$ADDON_OUT" = "napi_addon_ok=42"
+
             EXT_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const p=require('node:path'),q=require('node:querystring'),u=require('node:punycode'),s=require('node:string_decoder'); console.log(JSON.stringify({v:process.version,p:p.posix.join('/a','b'),q:q.escape('日本語'),u:u.toASCII('日本語.jp'),s:new s.StringDecoder('utf8').end(Buffer.from('ok'))}));")
             echo "External consumer output: $EXT_OUT"
-            python3 - "$EXT_OUT" "${{ matrix.name }}" "$DYNSYM_BASE" "$DYNSYM_OPT" << 'PY'
+            python3 - "$EXT_OUT" "${{ matrix.name }}" "$DYNSYM_BASE" "$DYNSYM_OPT" "$NAPI_BASE" "$NAPI_OPT" "$NAPI_MISSING" << 'PY'
           import hashlib, json, os, platform, sys
-          out_raw, name, dynsym_base, dynsym_opt = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+          out_raw, name = sys.argv[1], sys.argv[2]
+          dynsym_base, dynsym_opt = int(sys.argv[3]), int(sys.argv[4])
+          napi_base, napi_opt, napi_missing = int(sys.argv[5]), int(sys.argv[6]), int(sys.argv[7])
           data = json.loads(out_raw)
           assert data['v'] == 'v26.15.0', data
           assert data['p'] == '/a/b', data
@@ -293,6 +340,10 @@ jobs:
               'saved_stripped_bytes': base_stripped - opt_stripped,
               'dynsym_rdynamic_count': dynsym_base,
               'dynsym_napi_gc_count': dynsym_opt,
+              'napi_symbols_rdynamic_count': napi_base,
+              'napi_symbols_napi_gc_count': napi_opt,
+              'napi_symbols_missing_count': napi_missing,
+              'napi_addon_e2e_ok': True,
           }
           with open(f'/tmp/nodecute-artifacts/link-size-ab-{name}.json', 'w') as f:
               json.dump(ab, f, indent=2)
