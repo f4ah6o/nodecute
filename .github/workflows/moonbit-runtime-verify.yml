@@ -109,6 +109,7 @@ jobs:
 
           cd /tmp/node-src
           sha256sum lib/path.js lib/punycode.js lib/querystring.js lib/string_decoder.js > /tmp/lib_sha_before.txt
+          git diff lib/ > /tmp/lib_diff_before.txt
 
           FLAGS=$(python3 - << 'PY'
           import json
@@ -121,8 +122,9 @@ jobs:
             --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" \
             $FLAGS
 
-          # Verify non-destructive guarantee: upstream lib/*.js must remain untouched
-          test -z "$(git status --porcelain lib/)"
+          # Verify non-destructive guarantee: configure.py must not mutate upstream lib/*.js
+          diff -u /tmp/lib_diff_before.txt <(git diff lib/)
+          test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_before.txt
 
           ninja -C out/Release ${{ matrix.ninja_targets }}
