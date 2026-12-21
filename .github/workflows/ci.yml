@@ -138,6 +138,7 @@ jobs:
           done
 
           sha256sum lib/punycode.js lib/querystring.js lib/path.js > /tmp/lib_sha_orig.txt
+          git diff lib/ > /tmp/lib_diff_base.txt
 
           # Phase A: configure without --js2c-override-file (executable)
           python3 ./configure.py --ninja \
@@ -154,7 +155,8 @@ jobs:
           grep -q '^lib/internal/crypto/$' node_js2c_excludes.txt
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           assert_not_in_file "--override-file|node_js2c_overrides\.txt" out/Release/build.ninja
-          test -z "$(git status --porcelain lib/)"
+          diff -u /tmp/lib_diff_base.txt <(git diff lib/)
+          test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt
 
           # Phase B: reconfigure WITH --js2c-override-file (libnode shared)
@@ -178,7 +180,8 @@ jobs:
           grep -q 'dist/modules/querystring\.js' out/Release/build.ninja
           grep -q 'dist/modules/path\.js' out/Release/build.ninja
           # Non-destructive guarantee: upstream lib/*.js must remain untouched
-          test -z "$(git status --porcelain lib/)"
+          diff -u /tmp/lib_diff_base.txt <(git diff lib/)
+          test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt
 
           # Phase A': reconfigure back WITHOUT --js2c-override-file
@@ -192,5 +195,6 @@ jobs:
           test ! -e node_js2c_overrides.txt
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           assert_not_in_file "--override-file|node_js2c_overrides\.txt|dist/modules/" out/Release/build.ninja
-          test -z "$(git status --porcelain lib/)"
+          diff -u /tmp/lib_diff_base.txt <(git diff lib/)
+          test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt
