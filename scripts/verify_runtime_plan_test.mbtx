@@ -68,7 +68,7 @@ fn assert_reject(
 
 ///|
 fn main {
-  let tmp_dir = "/tmp/nodecute-verify-r3-test"
+  let tmp_dir = "/tmp/nodecute-verify-r4-test"
   run_or_die("rm -rf '" + tmp_dir + "' && mkdir -p '" + tmp_dir + "'")
 
   // 1. Build cute CLI and emit a real complete BuildPlan JSON for upstream-full.
@@ -97,7 +97,7 @@ fn main {
   )
 
   // 4. Positive control: complete plan + real binary + complete 5-section diff corpus must PASS
-  //    and emit a valid R3 integration-evidence.json v1.
+  //    and emit a valid R4 integration-evidence.json v1 (with nodecute.libnode.link === SKIP in executable mode).
   run_or_die(
     "node scripts/verify_runtime_plan.cjs " +
     "--plan '" + tmp_dir + "/plan.json' " +
@@ -106,7 +106,9 @@ fn main {
     "--mode executable " +
     "--report '" + tmp_dir + "/report.json' " +
     "--evidence-out '" + tmp_dir + "/evidence.json' " +
-    "--source-sha 90a2029d6cc43b6c901fda0fbac50f70a47d1edd",
+    "--source-sha 903eb1233192aedcae85bd0f8698ba265febb7d1 " +
+    "--pr-head-sha 903eb1233192aedcae85bd0f8698ba265febb7d1 " +
+    "--run-id 50723189834 --run-attempt 1",
   )
   run_or_die(
     "node -e \"const fs=require('node:fs'),a=require('node:assert/strict');" +
@@ -114,14 +116,16 @@ fn main {
     "a.equal(r.counts.FAIL,0); a.equal(r.differential.sections_verified,5); a.ok(r.differential.cases_verified>0);" +
     "const ev=JSON.parse(fs.readFileSync('" + tmp_dir + "/evidence.json','utf8'));" +
     "a.equal(ev.schemaVersion,1); a.equal(ev.repository,'f4ah6o/nodecute'); a.equal(ev.measured,true); a.ok(['x64','arm64'].includes(ev.arch));" +
+    "const linkChk=ev.checks.find(c=>c.id==='nodecute.libnode.link');" +
+    "a.equal(linkChk.status,'SKIP');" +
     "\"",
   )
-  println("PASS [positive]: complete upstream-full plan + 5-section diff corpus + R3 evidence")
+  println("PASS [positive]: complete upstream-full plan + 5-section diff corpus + R4 evidence (executable link=SKIP)")
 
   // 5. Generate single-mutation fixtures from the valid complete plan and corpus.
   run_or_die(
     "node -e \"" +
-    "const fs=require('node:fs');" +
+    "const fs=require('node:fs'),crypto=require('node:crypto'),path=require('node:path');" +
     "const basePlan=JSON.parse(fs.readFileSync('" + tmp_dir + "/plan.json','utf8'));" +
     "const baseDiff=JSON.parse(fs.readFileSync('" + tmp_dir + "/diff.json','utf8'));" +
     "const w=(n,o)=>fs.writeFileSync('" + tmp_dir + "/'+n,JSON.stringify(o,null,2));" +
@@ -132,6 +136,27 @@ fn main {
     "w('diff_partial.json',{punycode:baseDiff.punycode});" +
     "w('diff_extra.json',{...baseDiff,bogus:{a:1}});" +
     "w('diff_changed.json',{...baseDiff,punycode:{...baseDiff.punycode,'enc:abc':['wrong','wrong']}});" +
+    // Build a synthetic valid libnode-static plan matching upstream-full capabilities + --enable-static
+    "const staticPlan={...basePlan,profile:'synthetic-static',build_mode:'libnode-static',configure_flags:['--enable-static']};" +
+    "w('plan_static.json',staticPlan);" +
+    "const sdkDir='" + tmp_dir + "/sdk'; fs.mkdirSync(sdkDir+'/lib',{recursive:true});" +
+    "const fakeAr=Buffer.from('!<arch>\\nnodecute-synthetic-ar\\n','ascii');" +
+    "fs.writeFileSync(sdkDir+'/lib/libnode.a',fakeAr);" +
+    "fs.writeFileSync('" + tmp_dir + "/empty.a',Buffer.alloc(0));" +
+    "const arSha=crypto.createHash('sha256').update(fakeAr).digest('hex');" +
+    "const rtOs=process.platform==='darwin'?'darwin':'linux';" +
+    "const rtArch=process.arch==='arm64'?'arm64':'x64';" +
+    "const badArch=rtArch==='x64'?'arm64':'x64';" +
+    "const baseManifest={schemaVersion:1,profile:staticPlan.profile,build_mode:'libnode-static',target:staticPlan.target,os:rtOs,arch:rtArch,abi:String(process.versions.modules),upstream_tag:staticPlan.upstream_tag,upstream_commit:staticPlan.upstream_commit,configure_flags:staticPlan.configure_flags,patches:staticPlan.patches,headers:['include/node.h'],link_order:['lib/libnode.a'],system_libs:['-lpthread'],archives:[{logical_name:'libnode.a',relative_path:'lib/libnode.a',bytes:fakeAr.length,sha256:arSha}],archive_mapping:[{nodecute_path:'obj/libnode.a',consumer_path:'lib/libnode.a',sha256:arSha}]};" +
+    "const mPath=sdkDir+'/sdk-manifest.json'; fs.writeFileSync(mPath,JSON.stringify(baseManifest,null,2));" +
+    "const mSha=crypto.createHash('sha256').update(fs.readFileSync(mPath)).digest('hex');" +
+    "w('sdk/manifest_wrong_prof.json',{...baseManifest,profile:'other-profile'});" +
+    "w('sdk/manifest_wrong_arch.json',{...baseManifest,arch:badArch});" +
+    "const baseExt={sdk_manifest_sha256:mSha,binary_sha256:arSha,binary_bytes:4096,compile_ok:true,link_ok:true,boot_ok:true,builtins_ok:true,exit_code:0,target_os:rtOs,target_arch:rtArch,profile:staticPlan.profile,node_version:staticPlan.upstream_tag};" +
+    "w('ext_ok.json',baseExt);" +
+    "w('ext_link_fail.json',{...baseExt,link_ok:false});" +
+    "w('ext_boot_fail.json',{...baseExt,boot_ok:false});" +
+    "w('ext_exit_fail.json',{...baseExt,exit_code:1});" +
     "\"",
   )
 
@@ -142,7 +167,24 @@ fn main {
     tmp_dir +
     "/diff.json'"
 
-  // 6. Single-mutation negative assertions (checking exit code, clean stdout, and exact stderr reason).
+  // 6. R4 C1 exact negative reproducer: fake --binary plan.json in executable mode must FAIL
+  //    AND nodecute.libnode.link must NOT be PASS.
+  assert_reject(
+    tmp_dir,
+    "R4 C1 fake --binary build-plan.json in executable mode",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan.json' --binary '" + tmp_dir + "/plan.json' --mode executable --diff-against '" + tmp_dir + "/diff.json' --source-sha 903eb1233192aedcae85bd0f8698ba265febb7d1 --report '" + tmp_dir + "/fake_report.json' --evidence-out '" + tmp_dir + "/fake_ev.json'",
+    "not a valid ELF/Mach-O executable",
+  )
+  run_or_die(
+    "node -e \"const fs=require('node:fs'),a=require('node:assert/strict');" +
+    "const ev=JSON.parse(fs.readFileSync('" + tmp_dir + "/fake_ev.json','utf8'));" +
+    "const linkChk=ev.checks.find(c=>c.id==='nodecute.libnode.link');" +
+    "a.notEqual(linkChk.status,'PASS'); a.equal(linkChk.status,'SKIP');" +
+    "\"",
+  )
+  println("PASS [verify]: R4 C1 fake --binary build-plan.json never produces nodecute.libnode.link=PASS")
+
+  // 7. Single-mutation negative assertions (R3 + R4).
   assert_reject(
     tmp_dir,
     "different upstream_tag",
@@ -217,11 +259,88 @@ fn main {
   )
   assert_reject(
     tmp_dir,
-    "--diagnostic-partial cannot return overall success",
-    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan.json' --diagnostic-partial",
+    "--diagnostic-partial cannot return overall success and sets measured=false",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan.json' --diagnostic-partial --evidence-out '" + tmp_dir + "/diag_ev.json'",
     "partial diagnostic run cannot return overall success",
   )
+  run_or_die(
+    "node -e \"const fs=require('node:fs'),a=require('node:assert/strict'); a.equal(JSON.parse(fs.readFileSync('" + tmp_dir + "/diag_ev.json','utf8')).measured,false);\"",
+  )
+
+  // 8. R4 C1 libnode-static negative cases: missing manifest, fake archive, empty archive,
+  //    wrong SDK profile, wrong arch, consumer link fail, boot fail, non-zero exit.
+  let static_base =
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan_static.json' --mode libnode-static --diff-against '" + tmp_dir + "/diff.json'"
+  assert_reject(
+    tmp_dir,
+    "libnode-static missing --sdk-manifest fails closed",
+    static_base + " --binary '" + tmp_dir + "/sdk/lib/libnode.a'",
+    "--sdk-manifest <path> is required",
+  )
+  assert_reject(
+    tmp_dir,
+    "libnode-static fake non-archive --binary",
+    static_base + " --binary '" + tmp_dir + "/plan_static.json' --sdk-manifest '" + tmp_dir + "/sdk/sdk-manifest.json' --sdk-root '" + tmp_dir + "/sdk' --external-consumer-result '" + tmp_dir + "/ext_ok.json'",
+    "not a valid static ar archive",
+  )
+  assert_reject(
+    tmp_dir,
+    "libnode-static empty archive --binary",
+    static_base + " --binary '" + tmp_dir + "/empty.a' --sdk-manifest '" + tmp_dir + "/sdk/sdk-manifest.json' --sdk-root '" + tmp_dir + "/sdk' --external-consumer-result '" + tmp_dir + "/ext_ok.json'",
+    "binaryPath is empty",
+  )
+  assert_reject(
+    tmp_dir,
+    "libnode-static wrong SDK profile in manifest",
+    static_base + " --binary '" + tmp_dir + "/sdk/lib/libnode.a' --sdk-manifest '" + tmp_dir + "/sdk/manifest_wrong_prof.json' --sdk-root '" + tmp_dir + "/sdk' --external-consumer-result '" + tmp_dir + "/ext_ok.json'",
+    "sdk-manifest profile",
+  )
+  assert_reject(
+    tmp_dir,
+    "libnode-static wrong arch in manifest",
+    static_base + " --binary '" + tmp_dir + "/sdk/lib/libnode.a' --sdk-manifest '" + tmp_dir + "/sdk/manifest_wrong_arch.json' --sdk-root '" + tmp_dir + "/sdk' --external-consumer-result '" + tmp_dir + "/ext_ok.json'",
+    "sdk-manifest arch",
+  )
+  assert_reject(
+    tmp_dir,
+    "libnode-static external consumer link failure",
+    static_base + " --binary '" + tmp_dir + "/sdk/lib/libnode.a' --sdk-manifest '" + tmp_dir + "/sdk/sdk-manifest.json' --sdk-root '" + tmp_dir + "/sdk' --external-consumer-result '" + tmp_dir + "/ext_link_fail.json'",
+    "link_ok is not true",
+  )
+  assert_reject(
+    tmp_dir,
+    "libnode-static external consumer boot failure",
+    static_base + " --binary '" + tmp_dir + "/sdk/lib/libnode.a' --sdk-manifest '" + tmp_dir + "/sdk/sdk-manifest.json' --sdk-root '" + tmp_dir + "/sdk' --external-consumer-result '" + tmp_dir + "/ext_boot_fail.json'",
+    "boot_ok is not true",
+  )
+  assert_reject(
+    tmp_dir,
+    "libnode-static external consumer non-zero exit",
+    static_base + " --binary '" + tmp_dir + "/sdk/lib/libnode.a' --sdk-manifest '" + tmp_dir + "/sdk/sdk-manifest.json' --sdk-root '" + tmp_dir + "/sdk' --external-consumer-result '" + tmp_dir + "/ext_exit_fail.json'",
+    "exited with code 1",
+  )
+
+  // 9. Synthetic positive control for libnode-static (measured=false via --synthetic)
+  run_or_die(
+    static_base +
+    " --binary '" + tmp_dir + "/sdk/lib/libnode.a' " +
+    "--sdk-manifest '" + tmp_dir + "/sdk/sdk-manifest.json' " +
+    "--sdk-root '" + tmp_dir + "/sdk' " +
+    "--external-consumer-result '" + tmp_dir + "/ext_ok.json' " +
+    "--synthetic " +
+    "--report '" + tmp_dir + "/static_report.json' " +
+    "--evidence-out '" + tmp_dir + "/static_ev.json' " +
+    "--source-sha 903eb1233192aedcae85bd0f8698ba265febb7d1",
+  )
+  run_or_die(
+    "node -e \"const fs=require('node:fs'),a=require('node:assert/strict');" +
+    "const ev=JSON.parse(fs.readFileSync('" + tmp_dir + "/static_ev.json','utf8'));" +
+    "a.equal(ev.measured,false);" +
+    "a.equal(ev.checks.find(c=>c.id==='nodecute.libnode.link').status,'PASS');" +
+    "\"",
+  )
+  println("PASS [positive-synthetic]: libnode-static passes nodecute.libnode.link ONLY with valid manifest + external consumer (measured=false)")
 
   run_or_die("rm -rf '" + tmp_dir + "'")
-  println("ALL R3 FORMAL REGRESSION CHECKS PASSED (1 positive + 14 single-mutation rejections)")
+  println("ALL R4 FORMAL REGRESSION CHECKS PASSED (2 positives + 23 single-mutation rejections)")
 }

@@ -23,7 +23,7 @@ All replacement modules are written in Pure MoonBit, compiled via `moon build --
 
 | Module ID | Upstream `libnode` Path | MoonBit Package | Key Parity & Performance Highlights |
 | --- | --- | --- | --- |
-| `path` | `lib/path.js` | `modules/path` | Full POSIX + Win32 + `matchesGlob` + `ERR_INVALID_ARG_TYPE` parity |
+| `path` | `lib/path.js` | `modules/path` | Full POSIX + Win32 + `matchesGlob` (no parse-time `\p{...}` regex literals so `--without-intl` boots cleanly with non-ASCII fallback) + `ERR_INVALID_ARG_TYPE` parity |
 | `punycode` | `lib/punycode.js` | `modules/punycode` | RFC 3492 `encode`/`decode`/`toASCII`/`toUnicode`/`ucs2` parity |
 | `querystring` | `lib/querystring.js` | `modules/querystring` | O(N) single-pass UTF-16 `parse_pairs`, surrogate-pair Unicode separators, `maxKeys` (including empty segments), WHATWG maximal-subpart UTF-8 fallback, `ERR_INVALID_URI` on lone surrogates |
 | `string_decoder` | `lib/string_decoder.js` | `modules/string_decoder` | Direct port of upstream `src/string_decoder.cc` state machine operating directly on 7-byte `FixedArray[Byte]` / `Uint8Array` (zero Hex/JSON conversion overhead), exact `text`/`lastNeed`/`lastTotal`/`lastChar` and invalid UTF-8 boundary parity |
@@ -79,8 +79,8 @@ All figures are exact measured byte counts ([P0 JSON](benchmarks/p0-results-v26.
 
 ### New Measured Values (Post-P1)
 
-- **MoonBit Replacement Differential & Non-Destructive Patch Verification**: Verified on GitHub Actions (`Node.js v26.15.0`, `ubuntu-latest`) for all 4 MoonBit replacement modules (`path`, `punycode`, `querystring`, `string_decoder`) including bootstrap-isolation and A→B→A non-destructive `js2c` override reconfiguration.
-- **MoonBit-Replaced `node` & Static `libnode.a` Full Build / Boot / Differential Measurements**: Instrumented in `.github/workflows/moonbit-runtime-verify.yml` (`cute-moonbit-minimal` executable + `cute-moonbit-libnode` static `libnode.a` via `embedtest`). Exact binary byte counts, cold startup medians, and RSS figures for MoonBit-replaced builds will be recorded here once the first `moonbit-runtime-verify.yml` workflow artifact is published.
+- **MoonBit Replacement Differential & Non-Destructive Patch Verification**: Verified on GitHub Actions (`Node.js v26.15.0`, `ubuntu-latest`) for all 4 MoonBit replacement modules (`path`, `punycode`, `querystring`, `string_decoder`) including bootstrap-isolation, zero parse-time `\p{...}` / `\P{...}` checks for `--without-intl`, and same-mode A→B→A non-destructive `js2c` override reconfiguration.
+- **MoonBit-Replaced `node` & Static `libnode.a` SDK Verification**: Instrumented in `.github/workflows/moonbit-runtime-verify.yml` (`cute-moonbit-minimal` `--without-intl` executable + `cute-moonbit-libnode` `small-icu` static `libnode.a` with `sdk-manifest.json`, an independent empty external C++ consumer link/boot/exit-0 test, separate `embedtest` differential verification, build telemetry, and R4 `integration-evidence.json` v1). Exact binary byte counts, cold startup medians, and RSS figures for MoonBit-replaced builds remain **unmeasured** until the updated `moonbit-runtime-verify.yml` workflow completes and publishes verified artifacts.
 
 ### Unmeasured / Planned Items (Medium-Term & Long-Term Roadmap)
 

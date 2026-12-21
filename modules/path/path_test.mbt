@@ -22,6 +22,9 @@ test "path posix operations match Node.js semantics" {
   )
   assert_true(@path.export_matches_glob("/foo/bar/baz.js", "/foo/**/*.js", false))
   assert_false(@path.export_matches_glob("/foo/bar/baz.ts", "/foo/**/*.js", false))
+  assert_true(@path.export_matches_glob("/日本語/ファイル.js", "/日本語/*.js", false))
+  assert_true(@path.export_matches_glob("/café/Été.txt", "/café/[[:upper:]]*.txt", false))
+  assert_true(@path.export_matches_glob("/mañana/año.js", "/mañana/[[:lower:]]*.js", false))
 }
 
 ///|

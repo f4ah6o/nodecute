@@ -82,6 +82,8 @@ jobs:
           grep -q 'nodecute:moonbit-module:querystring' dist/modules/querystring.js
           grep -q 'nodecute:moonbit-module:path' dist/modules/path.js
           grep -q 'nodecute:moonbit-module:string_decoder' dist/modules/string_decoder.js
+          # Fail-closed check: no parse-time \p{...} / \P{...} literals in generated JS (--without-intl compatibility)
+          ! grep -En '\\[pP]\{' dist/modules/path.js dist/modules/punycode.js dist/modules/querystring.js dist/modules/string_decoder.js
 
   patch-check:
     runs-on: ubuntu-latest

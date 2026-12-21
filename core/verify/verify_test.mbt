@@ -62,9 +62,20 @@ test "verify_diff_corpus_json enforces complete 5-section parity" {
 }
 
 ///|
-/// Verify R3 integration-evidence.json v1 validation, arch normalization,
+/// Verify R3/R4 category aggregation never marks SKIPPED-only categories as PASS.
+test "category_status rejects SKIPPED-only categories from passing" {
+  assert_eq(@verify.category_status([]), "NOT_RUN")
+  assert_eq(@verify.category_status(["SKIPPED"]), "SKIP")
+  assert_eq(@verify.category_status(["SKIPPED", "SKIPPED"]), "SKIP")
+  assert_eq(@verify.category_status(["PASS", "SKIPPED"]), "PASS")
+  assert_eq(@verify.category_status(["EXCLUDED"]), "PASS")
+  assert_eq(@verify.category_status(["PASS", "FAIL"]), "FAIL")
+}
+
+///|
+/// Verify R3/R4 integration-evidence.json v1 validation, arch normalization,
 /// and strict status mapping.
-test "IntegrationEvidence validates R3 contract and rejects broken references" {
+test "IntegrationEvidence validates R4 contract and rejects broken references" {
   assert_eq(@verify.normalize_arch("amd64"), "x64")
   assert_eq(@verify.normalize_arch("aarch64"), "arm64")
   assert_eq(@verify.map_nodecute_status("EXCLUDED"), "SKIP")
@@ -78,6 +89,9 @@ test "IntegrationEvidence validates R3 contract and rejects broken references" {
     schema_version: 1,
     repository: "f4ah6o/nodecute",
     source_sha: sha40,
+    pr_head_sha: sha40,
+    run_id: "50723189834",
+    run_attempt: "1",
     dirty: false,
     diff_digest: "",
     measured: true,
@@ -101,6 +115,7 @@ test "IntegrationEvidence validates R3 contract and rejects broken references" {
   let json_out = ev.to_json_string()
   assert_true(json_out.contains("\"schemaVersion\": 1"))
   assert_true(json_out.contains("\"arch\": \"x64\""))
+  assert_true(json_out.contains("\"prHeadSha\": \"" + sha40 + "\""))
 
   // PASS check referencing a missing artifact must be rejected.
   let broken : @verify.IntegrationEvidence = {
@@ -115,4 +130,76 @@ test "IntegrationEvidence validates R3 contract and rejects broken references" {
     ],
   }
   assert_true(broken.validate() is Err(_))
+}
+
+///|
+/// Verify SdkManifest and ExternalConsumerResult strict validation.
+test "SdkManifest and ExternalConsumerResult enforce static SDK & consumer proof" {
+  let reg = @capability.v26_15_0_registry()
+  let prof = @plan.builtin_profile("cute-moonbit-libnode").unwrap()
+  let res = match @resolver.resolve(reg, prof) {
+    Ok(r) => r
+    Err(e) => fail(e.message())
+  }
+  let bp = @plan.build_plan(reg, res)
+  let sha64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let manifest : @verify.SdkManifest = {
+    schema_version: 1,
+    profile: bp.profile_name,
+    build_mode: bp.build_mode,
+    target: bp.target,
+    os: "linux",
+    arch: "x64",
+    abi: "147",
+    upstream_tag: bp.upstream_tag,
+    upstream_commit: bp.upstream_commit,
+    configure_flags: bp.configure_flags,
+    patches: bp.patches,
+    headers: ["include/node.h"],
+    link_order: ["lib/libnode.a"],
+    system_libs: ["-lpthread", "-ldl", "-lm"],
+    archives: [
+      {
+        logical_name: "libnode.a",
+        relative_path: "lib/libnode.a",
+        sha256: sha64,
+        bytes: 1024L,
+      },
+    ],
+    archive_mapping: [
+      {
+        nodecute_path: "obj/libnode.a",
+        consumer_path: "lib/libnode.a",
+        sha256: sha64,
+      },
+    ],
+  }
+  assert_eq(manifest.validate(bp), Ok(()))
+
+  // Wrong profile must fail
+  let wrong_prof : @verify.SdkManifest = { ..manifest, profile: "cute-emoon" }
+  assert_true(wrong_prof.validate(bp) is Err(_))
+
+  // External consumer proof
+  let ext : @verify.ExternalConsumerResult = {
+    sdk_manifest_sha256: sha64,
+    binary_sha256: sha64,
+    binary_bytes: 2048L,
+    compile_ok: true,
+    link_ok: true,
+    boot_ok: true,
+    builtins_ok: true,
+    exit_code: 0,
+    target_os: "linux",
+    target_arch: "x64",
+    profile: bp.profile_name,
+    node_version: "v26.15.0",
+  }
+  assert_eq(ext.validate(sha64, "linux", "x64", bp.profile_name), Ok(()))
+
+  // Non-zero exit or failed link must fail
+  let bad_exit : @verify.ExternalConsumerResult = { ..ext, exit_code: 1 }
+  assert_true(bad_exit.validate(sha64, "linux", "x64", bp.profile_name) is Err(_))
+  let bad_link : @verify.ExternalConsumerResult = { ..ext, link_ok: false }
+  assert_true(bad_link.validate(sha64, "linux", "x64", bp.profile_name) is Err(_))
 }

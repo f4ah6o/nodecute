@@ -408,11 +408,15 @@ fn differential_verify_script() -> String {
     #|const nodePath = require('node:path');
     #|const nodeSd = require('node:string_decoder');
     #|
-    #|// 0. Bootstrap-isolation check: load every generated module in a clean VM
-    #|// context without Web globals (TextEncoder, TextDecoder, Buffer, URL, process).
+    #|// 0. Bootstrap-isolation & --without-intl syntax safety check:
+    #|// load every generated module in a clean VM context without Web globals
+    #|// and reject any parse-time \p{...} / \P{...} Unicode property escape that
+    #|// would fail V8 compilation when V8_INTL_SUPPORT is disabled.
+    #|const forbiddenPropEsc = new RegExp(String.fromCharCode(92) + '[pP]' + String.fromCharCode(123));
     #|for (const id of ['punycode', 'querystring', 'path', 'string_decoder']) {
     #|  const src = fs.readFileSync(path.join(__dirname, id + '.js'), 'utf8');
     #|  assert.ok(src.includes('nodecute:moonbit-module:' + id), 'missing provenance marker for ' + id);
+    #|  assert.equal(forbiddenPropEsc.test(src), false, 'forbidden Unicode property escape literal found in ' + id + '.js');
     #|  const mod = { exports: {} };
     #|  const sandbox = {
     #|    module: mod,
@@ -512,6 +516,9 @@ fn differential_verify_script() -> String {
     #|assert.equal(mbtPath.posix.relative('/data/orandea/test/aaa', '/data/orandea/impl/bbb'), nodePath.posix.relative('/data/orandea/test/aaa', '/data/orandea/impl/bbb'));
     #|assert.equal(mbtPath.posix.matchesGlob('/foo/bar/baz.js', '/foo/**/*.js'), nodePath.posix.matchesGlob('/foo/bar/baz.js', '/foo/**/*.js'));
     #|assert.equal(mbtPath.posix.matchesGlob('/foo/bar/baz.ts', '/foo/**/*.js'), nodePath.posix.matchesGlob('/foo/bar/baz.ts', '/foo/**/*.js'));
+    #|assert.equal(mbtPath.posix.matchesGlob('/日本語/ファイル.js', '/日本語/*.js'), nodePath.posix.matchesGlob('/日本語/ファイル.js', '/日本語/*.js'));
+    #|assert.equal(mbtPath.posix.matchesGlob('/café/Été.txt', '/café/[[:upper:]]*.txt'), nodePath.posix.matchesGlob('/café/Été.txt', '/café/[[:upper:]]*.txt'));
+    #|assert.equal(mbtPath.posix.matchesGlob('/mañana/año.js', '/mañana/[[:lower:]]*.js'), nodePath.posix.matchesGlob('/mañana/año.js', '/mañana/[[:lower:]]*.js'));
     #|
     #|// 4. Differential path.win32 (real win32 implementation, not posix alias)
     #|assert.notEqual(mbtPath.win32, mbtPath.posix);

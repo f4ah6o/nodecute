@@ -3,13 +3,14 @@
 
 /**
  * Runtime BuildPlan consistency, MoonBit replacement provenance, bootstrap,
- * and differential verification runner for nodecute.
+ * static SDK external-consumer link proof, and differential verification runner
+ * for nodecute.
  *
  * Works both inside a standalone built `node` executable and inside an
  * embedded static `libnode.a` host (such as Node.js `embedtest`).
  *
  * Status taxonomy (strict):
- *   - PASS: verified active capability, provenance, or differential parity
+ *   - PASS: verified active capability, provenance, external link, or differential parity
  *   - EXCLUDED: verified absent builtin / disabled codec matching BuildPlan
  *   - FAIL: mismatch, missing provenance, unexpected load, invalid plan, or drift
  *   - SKIPPED: check explicitly not applicable to this invocation mode
@@ -134,6 +135,10 @@ function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
+function isLowerHex(s, len) {
+  return typeof s === 'string' && s.length === len && /^[0-9a-f]+$/.test(s);
+}
+
 function hasBuiltinModule(id) {
   const list = Module.builtinModules;
   return list.includes(id) || list.includes('node:' + id);
@@ -145,6 +150,30 @@ function sha256File(filePath) {
     sha256: crypto.createHash('sha256').update(buf).digest('hex'),
     bytes: buf.length,
   };
+}
+
+function hasValidExecutableMagic(buf) {
+  if (!buf || buf.length < 4) return false;
+  // ELF: 0x7f 'E' 'L' 'F'
+  if (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true;
+  // Mach-O (32/64/fat)
+  const magic = buf.readUInt32BE(0);
+  if (
+    magic === 0xfeedface ||
+    magic === 0xcefaedfe ||
+    magic === 0xfeedfacf ||
+    magic === 0xcffaedfe ||
+    magic === 0xcafebabe ||
+    magic === 0xbebafeca
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function hasValidArchiveMagic(buf) {
+  if (!buf || buf.length < 8) return false;
+  return buf.subarray(0, 8).toString('ascii') === '!<arch>\n';
 }
 
 function validateStringArray(val, fieldName, errors) {
@@ -369,6 +398,252 @@ function validateBuildPlan(plan) {
   return errors;
 }
 
+function normalizeArch(raw) {
+  if (raw === 'amd64' || raw === 'x86_64' || raw === 'x64') return 'x64';
+  if (raw === 'arm64' || raw === 'aarch64') return 'arm64';
+  return raw;
+}
+
+function validateSdkAndExternalConsumer(options, plan, record) {
+  const runtimeOs = process.platform === 'darwin' ? 'darwin' : 'linux';
+  const runtimeArch = normalizeArch(process.arch);
+  const meta = {
+    sdk_manifest_verified: false,
+    external_consumer_verified: false,
+    sdk_manifest_sha256: null,
+    external_consumer_result: null,
+    embedtest_result: null,
+  };
+
+  if (options.embedtestResult && fs.existsSync(options.embedtestResult)) {
+    try {
+      meta.embedtest_result = JSON.parse(fs.readFileSync(options.embedtestResult, 'utf8'));
+    } catch (e) {
+      record('embedtest_result', 'libnode_link', 'FAIL', `invalid --embedtest-result JSON: ${e.message}`);
+    }
+  }
+
+  if (!options.sdkManifest) {
+    record(
+      'sdk_manifest',
+      'libnode_link',
+      options.diagnosticPartial ? 'SKIPPED' : 'FAIL',
+      '--sdk-manifest <path> is required for libnode-static verification',
+    );
+    return meta;
+  }
+  if (!fs.existsSync(options.sdkManifest)) {
+    record('sdk_manifest', 'libnode_link', 'FAIL', `missing --sdk-manifest file: ${options.sdkManifest}`);
+    return meta;
+  }
+
+  let manifest;
+  let manifestHash;
+  try {
+    manifestHash = sha256File(options.sdkManifest);
+    meta.sdk_manifest_sha256 = manifestHash.sha256;
+    manifest = JSON.parse(fs.readFileSync(options.sdkManifest, 'utf8'));
+  } catch (e) {
+    record('sdk_manifest', 'libnode_link', 'FAIL', `failed to parse sdk-manifest: ${e.message}`);
+    return meta;
+  }
+
+  const sdkErrors = [];
+  if (!isPlainObject(manifest)) {
+    sdkErrors.push('sdk-manifest root must be an object');
+  } else {
+    if (manifest.schemaVersion !== 1) sdkErrors.push(`schemaVersion must be 1`);
+    if (manifest.profile !== plan.profile) {
+      sdkErrors.push(`sdk-manifest profile '${manifest.profile}' != plan.profile '${plan.profile}'`);
+    }
+    if (manifest.build_mode !== 'libnode-static' || manifest.build_mode !== plan.build_mode) {
+      sdkErrors.push(`sdk-manifest build_mode '${manifest.build_mode}' != 'libnode-static'`);
+    }
+    if (manifest.target !== plan.target) {
+      sdkErrors.push(`sdk-manifest target '${manifest.target}' != plan.target '${plan.target}'`);
+    }
+    if (manifest.os !== runtimeOs) {
+      sdkErrors.push(`sdk-manifest os '${manifest.os}' != runtime os '${runtimeOs}'`);
+    }
+    if (manifest.arch !== runtimeArch) {
+      sdkErrors.push(`sdk-manifest arch '${manifest.arch}' != runtime arch '${runtimeArch}'`);
+    }
+    if (String(manifest.abi || '') !== String(process.versions.modules || '')) {
+      sdkErrors.push(`sdk-manifest abi '${manifest.abi}' != runtime modules ABI '${process.versions.modules}'`);
+    }
+    if (manifest.upstream_tag !== plan.upstream_tag || manifest.upstream_commit !== plan.upstream_commit) {
+      sdkErrors.push('sdk-manifest upstream pin mismatch');
+    }
+    if (JSON.stringify(manifest.configure_flags) !== JSON.stringify(plan.configure_flags)) {
+      sdkErrors.push('sdk-manifest configure_flags mismatch');
+    }
+    if (JSON.stringify(manifest.patches) !== JSON.stringify(plan.patches)) {
+      sdkErrors.push('sdk-manifest patches mismatch');
+    }
+    if (!Array.isArray(manifest.headers) || manifest.headers.length === 0) {
+      sdkErrors.push('sdk-manifest headers must be non-empty');
+    }
+    if (!Array.isArray(manifest.link_order) || manifest.link_order.length === 0) {
+      sdkErrors.push('sdk-manifest link_order must be non-empty');
+    }
+    if (!Array.isArray(manifest.system_libs) || manifest.system_libs.length === 0) {
+      sdkErrors.push('sdk-manifest system_libs must be non-empty');
+    }
+    if (!Array.isArray(manifest.archives) || manifest.archives.length === 0) {
+      sdkErrors.push('sdk-manifest archives must be non-empty');
+    }
+    if (!Array.isArray(manifest.archive_mapping) || manifest.archive_mapping.length === 0) {
+      sdkErrors.push('sdk-manifest archive_mapping must be non-empty');
+    }
+
+    const sdkRoot = options.sdkRoot || path.dirname(path.resolve(options.sdkManifest));
+    let matchedBinaryLibnode = false;
+    let binInfo = null;
+    if (options.binaryPath && fs.existsSync(options.binaryPath)) {
+      const binBuf = fs.readFileSync(options.binaryPath);
+      if (binBuf.length === 0) {
+        sdkErrors.push('binaryPath is empty (0 bytes)');
+      } else if (!hasValidArchiveMagic(binBuf)) {
+        sdkErrors.push(`binaryPath '${options.binaryPath}' is not a valid static ar archive`);
+      } else {
+        binInfo = {
+          sha256: crypto.createHash('sha256').update(binBuf).digest('hex'),
+          bytes: binBuf.length,
+        };
+      }
+    } else {
+      sdkErrors.push(`missing static archive binaryPath=${options.binaryPath}`);
+    }
+
+    if (Array.isArray(manifest.archives)) {
+      for (const a of manifest.archives) {
+        if (!isPlainObject(a) || !a.relative_path || !isLowerHex(a.sha256, 64) || !(a.bytes > 0)) {
+          sdkErrors.push(`invalid archive entry in sdk-manifest: ${JSON.stringify(a)}`);
+          continue;
+        }
+        const abs = path.join(sdkRoot, a.relative_path);
+        if (!fs.existsSync(abs)) {
+          sdkErrors.push(`missing staged archive on disk: ${abs}`);
+          continue;
+        }
+        const buf = fs.readFileSync(abs);
+        if (!hasValidArchiveMagic(buf)) {
+          sdkErrors.push(`staged archive '${a.relative_path}' is not a valid ar archive`);
+          continue;
+        }
+        const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+        if (buf.length !== a.bytes || actualSha !== a.sha256) {
+          sdkErrors.push(
+            `staged archive '${a.relative_path}' hash/bytes mismatch: actual=${actualSha} (${buf.length}B), manifest=${a.sha256} (${a.bytes}B)`,
+          );
+        }
+        if (a.logical_name === 'libnode.a' && binInfo && actualSha === binInfo.sha256 && buf.length === binInfo.bytes) {
+          matchedBinaryLibnode = true;
+        }
+      }
+    }
+    if (binInfo && !matchedBinaryLibnode) {
+      sdkErrors.push('binaryPath libnode.a does not match any libnode.a entry (by exact sha256+bytes) in sdk-manifest');
+    }
+    if (Array.isArray(manifest.archive_mapping)) {
+      for (const m of manifest.archive_mapping) {
+        if (!isPlainObject(m) || !m.nodecute_path || !m.consumer_path || !isLowerHex(m.sha256, 64)) {
+          sdkErrors.push(`invalid archive_mapping entry: ${JSON.stringify(m)}`);
+        }
+      }
+    }
+  }
+
+  if (sdkErrors.length > 0) {
+    for (let i = 0; i < sdkErrors.length; i++) {
+      record(`sdk_manifest:${i}`, 'libnode_link', 'FAIL', sdkErrors[i]);
+    }
+  } else {
+    meta.sdk_manifest_verified = true;
+    record(
+      'sdk_manifest',
+      'libnode_link',
+      'PASS',
+      `archives=${manifest.archives.length} abi=${manifest.abi} sha256=${manifestHash.sha256.slice(0, 12)}`,
+    );
+  }
+
+  // Validate independent external consumer link/boot/builtin/exit-0 proof
+  if (!options.externalConsumerResult) {
+    record(
+      'external_consumer',
+      'libnode_link',
+      options.diagnosticPartial ? 'SKIPPED' : 'FAIL',
+      '--external-consumer-result <path> is required for libnode-static verification',
+    );
+    return meta;
+  }
+  if (!fs.existsSync(options.externalConsumerResult)) {
+    record(
+      'external_consumer',
+      'libnode_link',
+      'FAIL',
+      `missing --external-consumer-result file: ${options.externalConsumerResult}`,
+    );
+    return meta;
+  }
+
+  let ext;
+  try {
+    ext = JSON.parse(fs.readFileSync(options.externalConsumerResult, 'utf8'));
+    meta.external_consumer_result = ext;
+  } catch (e) {
+    record('external_consumer', 'libnode_link', 'FAIL', `invalid external consumer JSON: ${e.message}`);
+    return meta;
+  }
+
+  const extErrors = [];
+  if (!isPlainObject(ext)) {
+    extErrors.push('external consumer result root must be an object');
+  } else {
+    if (ext.sdk_manifest_sha256 !== manifestHash.sha256) {
+      extErrors.push(
+        `external consumer sdk_manifest_sha256 '${ext.sdk_manifest_sha256}' != '${manifestHash.sha256}'`,
+      );
+    }
+    if (!isLowerHex(ext.binary_sha256, 64)) extErrors.push('external consumer binary_sha256 must be 64-char hex');
+    if (!(typeof ext.binary_bytes === 'number' && ext.binary_bytes > 0)) {
+      extErrors.push('external consumer binary_bytes must be positive');
+    }
+    if (ext.compile_ok !== true) extErrors.push('external consumer compile_ok is not true');
+    if (ext.link_ok !== true) extErrors.push('external consumer link_ok is not true');
+    if (ext.boot_ok !== true) extErrors.push('external consumer boot_ok is not true');
+    if (ext.builtins_ok !== true) extErrors.push('external consumer builtins_ok is not true');
+    if (ext.exit_code !== 0) extErrors.push(`external consumer exited with code ${ext.exit_code}`);
+    if (ext.target_os !== runtimeOs) extErrors.push(`external consumer target_os '${ext.target_os}' != '${runtimeOs}'`);
+    if (ext.target_arch !== runtimeArch) {
+      extErrors.push(`external consumer target_arch '${ext.target_arch}' != '${runtimeArch}'`);
+    }
+    if (ext.profile !== plan.profile) {
+      extErrors.push(`external consumer profile '${ext.profile}' != '${plan.profile}'`);
+    }
+    if (ext.node_version !== plan.upstream_tag) {
+      extErrors.push(`external consumer node_version '${ext.node_version}' != '${plan.upstream_tag}'`);
+    }
+  }
+
+  if (extErrors.length > 0) {
+    for (let i = 0; i < extErrors.length; i++) {
+      record(`external_consumer:${i}`, 'libnode_link', 'FAIL', extErrors[i]);
+    }
+  } else {
+    meta.external_consumer_verified = true;
+    record(
+      'external_consumer',
+      'libnode_link',
+      'PASS',
+      `linked+booted+exit=0 binary=${ext.binary_bytes}B sha256=${ext.binary_sha256.slice(0, 12)}`,
+    );
+  }
+
+  return meta;
+}
+
 /**
  * Compute deterministic differential corpus outputs across all 4 MoonBit
  * replacement modules (`path`, `punycode`, `querystring`, `string_decoder`).
@@ -473,7 +748,7 @@ function collectDifferentialCorpus() {
   }
   out.querystring.lone_surrogate = loneSurrogateCode;
 
-  // 3. path.posix
+  // 3. path.posix (including non-ASCII glob parity)
   for (const p of ['/foo/bar//baz/asdf/quux/..', 'foo/bar/../baz/', '', '/', '/a/b/c.tar.gz', '.hidden', '..', '/..']) {
     const parsed = modPath.posix.parse(p);
     out.pathPosix[p] = {
@@ -491,6 +766,9 @@ function collectDifferentialCorpus() {
   out.pathPosix.relative = modPath.posix.relative('/data/orandea/test/aaa', '/data/orandea/impl/bbb');
   out.pathPosix.glob_t = modPath.posix.matchesGlob('/foo/bar/baz.js', '/foo/**/*.js');
   out.pathPosix.glob_f = modPath.posix.matchesGlob('/foo/bar/baz.ts', '/foo/**/*.js');
+  out.pathPosix.glob_unicode_jp = modPath.posix.matchesGlob('/日本語/ファイル.js', '/日本語/*.js');
+  out.pathPosix.glob_unicode_upper = modPath.posix.matchesGlob('/café/Été.txt', '/café/[[:upper:]]*.txt');
+  out.pathPosix.glob_unicode_lower = modPath.posix.matchesGlob('/mañana/año.js', '/mañana/[[:lower:]]*.js');
 
   // 4. path.win32
   for (const p of ['C:\\temp\\\\foo\\bar\\..\\', '\\\\server\\share\\dir\\file.txt', 'C:foo\\bar', '', '\\', 'foo\\bar.tar.gz']) {
@@ -603,6 +881,8 @@ function runVerification(options) {
     record('plan_schema', 'plan', 'PASS', `profile=${plan.profile} mode=${plan.build_mode}`);
   }
 
+  const effectiveMode = options.mode || plan.build_mode || null;
+
   // Explicit --mode must match plan.build_mode
   if (options.mode && plan.build_mode && options.mode !== plan.build_mode) {
     record(
@@ -615,6 +895,34 @@ function runVerification(options) {
     record('mode_consistency', 'plan', 'FAIL', `unknown --mode=${options.mode}`);
   } else if (plan.build_mode) {
     record('mode_consistency', 'plan', 'PASS', `mode=${plan.build_mode}`);
+  }
+
+  // Binary format sanity check (reject fake/empty files such as build-plan.json)
+  if (options.binaryPath) {
+    if (!fs.existsSync(options.binaryPath)) {
+      record('binary_format', 'bootstrap', 'FAIL', `missing binaryPath=${options.binaryPath}`);
+    } else {
+      const binBuf = fs.readFileSync(options.binaryPath);
+      if (binBuf.length === 0) {
+        record('binary_format', 'bootstrap', 'FAIL', 'binaryPath is empty (0 bytes)');
+      } else if (effectiveMode === 'executable' && !hasValidExecutableMagic(binBuf)) {
+        record(
+          'binary_format',
+          'bootstrap',
+          'FAIL',
+          `binaryPath '${options.binaryPath}' is not a valid ELF/Mach-O executable`,
+        );
+      } else if (effectiveMode === 'libnode-static' && !hasValidArchiveMagic(binBuf)) {
+        record(
+          'binary_format',
+          'bootstrap',
+          'FAIL',
+          `binaryPath '${options.binaryPath}' is not a valid static ar archive`,
+        );
+      } else {
+        record('binary_format', 'bootstrap', 'PASS', `format ok (${binBuf.length} bytes)`);
+      }
+    }
   }
 
   // 1. Upstream version pin parity
@@ -826,7 +1134,26 @@ function runVerification(options) {
     }
   }
 
-  // 7. Strict differential verification against stock upstream Node.js v26.15.0 corpus
+  // 7. Static SDK & independent external consumer verification (libnode-static only)
+  let linkMeta = {
+    sdk_manifest_verified: false,
+    external_consumer_verified: false,
+    sdk_manifest_sha256: null,
+    external_consumer_result: null,
+    embedtest_result: null,
+  };
+  if (effectiveMode === 'libnode-static') {
+    linkMeta = validateSdkAndExternalConsumer(options, plan, record);
+  } else {
+    record(
+      'libnode_static_link',
+      'libnode_link',
+      'SKIPPED',
+      `mode=${effectiveMode} does not perform static libnode SDK linking`,
+    );
+  }
+
+  // 8. Strict differential verification against stock upstream Node.js v26.15.0 corpus
   const actualCorpus = collectDifferentialCorpus();
   const diffMeta = {
     expected_sha256: null,
@@ -910,11 +1237,15 @@ function runVerification(options) {
   }
 
   const report = {
-    mode: options.mode || plan.build_mode || null,
+    mode: effectiveMode,
     profile: plan.profile || null,
     node_version: process.version,
     diagnostic_partial: Boolean(options.diagnosticPartial),
+    synthetic: Boolean(options.synthetic),
     differential: diffMeta,
+    sdk_manifest_verified: linkMeta.sdk_manifest_verified,
+    external_consumer: linkMeta.external_consumer_result,
+    embedtest: linkMeta.embedtest_result,
     counts,
     checks,
   };
@@ -924,7 +1255,7 @@ function runVerification(options) {
   }
 
   if (options.evidenceOut) {
-    emitIntegrationEvidence(options, plan, report);
+    emitIntegrationEvidence(options, plan, report, linkMeta);
   }
 
   const partialBlocked = Boolean(options.diagnosticPartial) && !options.diffAgainst;
@@ -950,59 +1281,103 @@ function runVerification(options) {
   return report;
 }
 
-function normalizeArch(raw) {
-  if (raw === 'amd64' || raw === 'x86_64' || raw === 'x64') return 'x64';
-  if (raw === 'arm64' || raw === 'aarch64') return 'arm64';
-  return raw;
+function categoryStatus(checks, cat) {
+  const sub = checks.filter((c) => c.category === cat);
+  if (sub.length === 0) return 'NOT_RUN';
+  if (sub.some((c) => c.status === 'FAIL')) return 'FAIL';
+  if (sub.every((c) => c.status === 'SKIPPED')) return 'SKIP';
+  if (sub.some((c) => c.status === 'PASS' || c.status === 'EXCLUDED')) return 'PASS';
+  return 'NOT_RUN';
 }
 
-function emitIntegrationEvidence(options, plan, report) {
+function emitIntegrationEvidence(options, plan, report, linkMeta) {
   const artifacts = [];
-  const reportName = options.reportPath ? path.basename(options.reportPath) : '';
-  if (options.reportPath && fs.existsSync(options.reportPath)) {
-    const h = sha256File(options.reportPath);
-    artifacts.push({ name: reportName, sha256: h.sha256, bytes: h.bytes });
+  const addedNames = new Set();
+  function addArtifact(filePath) {
+    if (!filePath || !fs.existsSync(filePath)) return '';
+    const name = path.basename(filePath);
+    if (!addedNames.has(name)) {
+      const h = sha256File(filePath);
+      artifacts.push({ name, sha256: h.sha256, bytes: h.bytes });
+      addedNames.add(name);
+    }
+    return name;
   }
-  if (options.binaryPath && fs.existsSync(options.binaryPath)) {
-    const h = sha256File(options.binaryPath);
-    artifacts.push({ name: path.basename(options.binaryPath), sha256: h.sha256, bytes: h.bytes });
+
+  const reportName = addArtifact(options.reportPath);
+  addArtifact(options.binaryPath);
+  const manifestName = addArtifact(options.sdkManifest);
+  const extConsumerName = addArtifact(options.externalConsumerResult);
+  addArtifact(options.embedtestResult);
+
+  const planOk = categoryStatus(report.checks, 'plan');
+  const consistencyOk = categoryStatus(report.checks, 'plan_consistency');
+  const physOk = categoryStatus(report.checks, 'physical_elimination');
+  const needsPhys = Array.isArray(plan.js2c_excludes) && plan.js2c_excludes.length > 0;
+
+  let planCheckStatus = 'FAIL';
+  if (planOk === 'PASS' && consistencyOk === 'PASS' && (!needsPhys || physOk === 'PASS')) {
+    planCheckStatus = 'PASS';
   }
-  const byCategoryOk = (cat) => {
-    const sub = report.checks.filter((c) => c.category === cat);
-    if (sub.length === 0) return 'NOT_RUN';
-    return sub.some((c) => c.status === 'FAIL') ? 'FAIL' : 'PASS';
-  };
+
+  const bootstrapStatus = categoryStatus(report.checks, 'bootstrap');
+
+  let linkStatus;
+  let linkDetail;
+  let linkEvidence;
+  if (report.mode === 'libnode-static') {
+    if (linkMeta.sdk_manifest_verified && linkMeta.external_consumer_verified) {
+      linkStatus = 'PASS';
+      linkDetail = `sdk-manifest + empty external consumer linked/booted/exit=0`;
+      linkEvidence = extConsumerName || manifestName || reportName;
+    } else if (options.diagnosticPartial && !options.sdkManifest && !options.externalConsumerResult) {
+      linkStatus = 'NOT_RUN';
+      linkDetail = 'NOT_RUN: static SDK / external consumer omitted in --diagnostic-partial mode';
+      linkEvidence = reportName;
+    } else {
+      linkStatus = 'FAIL';
+      linkDetail = `sdk_manifest_ok=${linkMeta.sdk_manifest_verified} external_consumer_ok=${linkMeta.external_consumer_verified}`;
+      linkEvidence = reportName;
+    }
+  } else {
+    linkStatus = 'SKIP';
+    linkDetail = `SKIPPED: mode=${report.mode} does not perform static libnode linking`;
+    linkEvidence = reportName;
+  }
+
   const checks = [
     {
       id: 'nodecute.plan',
-      status:
-        byCategoryOk('plan') === 'PASS' && byCategoryOk('plan_consistency') === 'PASS'
-          ? 'PASS'
-          : 'FAIL',
-      detail: `profile=${plan.profile} mode=${plan.build_mode} excluded=${report.counts.EXCLUDED}`,
+      status: planCheckStatus,
+      detail: `profile=${plan.profile} mode=${plan.build_mode} excluded=${report.counts.EXCLUDED} physical_elimination=${physOk}`,
       evidence: reportName,
     },
     {
       id: 'nodecute.bootstrap',
-      status: byCategoryOk('bootstrap'),
+      status: bootstrapStatus,
       detail: `node=${process.version}`,
       evidence: reportName,
     },
     {
       id: 'nodecute.libnode.link',
-      status: options.binaryPath && fs.existsSync(options.binaryPath) ? 'PASS' : 'NOT_RUN',
-      detail: options.binaryPath ? path.basename(options.binaryPath) : 'no binary provided',
-      evidence: options.binaryPath ? path.basename(options.binaryPath) : '',
+      status: linkStatus,
+      detail: linkDetail,
+      evidence: linkEvidence,
     },
   ];
   if (Array.isArray(plan.moonbit_replacements) && plan.moonbit_replacements.length > 0) {
+    const diffOk = categoryStatus(report.checks, 'differential');
+    const provOk = categoryStatus(report.checks, 'moonbit_replacement');
+    const allDiffMatched =
+      diffOk === 'PASS' &&
+      provOk === 'PASS' &&
+      report.differential.sections_verified === REQUIRED_DIFF_SECTIONS.length &&
+      report.differential.cases_verified > 0 &&
+      report.differential.cases_verified === report.differential.cases_total;
     checks.push({
       id: 'nodecute.modules.diff',
-      status:
-        byCategoryOk('differential') === 'PASS' && byCategoryOk('moonbit_replacement') === 'PASS'
-          ? 'PASS'
-          : 'FAIL',
-      detail: `cases=${report.differential.cases_verified}/${report.differential.cases_total}`,
+      status: allDiffMatched ? 'PASS' : 'FAIL',
+      detail: `cases=${report.differential.cases_verified}/${report.differential.cases_total} sections=${report.differential.sections_verified}/${REQUIRED_DIFF_SECTIONS.length}`,
       evidence: reportName,
     });
   }
@@ -1010,9 +1385,12 @@ function emitIntegrationEvidence(options, plan, report) {
     schemaVersion: 1,
     repository: 'f4ah6o/nodecute',
     sourceSha: options.sourceSha || '0000000000000000000000000000000000000000',
+    ...(options.prHeadSha ? { prHeadSha: options.prHeadSha } : {}),
+    ...(options.runId ? { runId: String(options.runId) } : {}),
+    ...(options.runAttempt ? { runAttempt: String(options.runAttempt) } : {}),
     dirty: Boolean(options.dirty),
     ...(options.dirty ? { diffDigest: options.diffDigest || '' } : {}),
-    measured: !options.diagnosticPartial,
+    measured: !options.diagnosticPartial && !options.synthetic,
     os: process.platform === 'darwin' ? 'darwin' : 'linux',
     arch: normalizeArch(process.arch),
     toolchain: {
@@ -1029,6 +1407,8 @@ function emitIntegrationEvidence(options, plan, report) {
       fail: report.counts.FAIL,
       diff_cases_verified: report.differential.cases_verified,
       diff_cases_total: report.differential.cases_total,
+      sdk_manifest_verified: linkMeta.sdk_manifest_verified,
+      external_consumer_verified: linkMeta.external_consumer_verified,
     },
     artifacts,
     checks,
@@ -1046,12 +1426,20 @@ const VALUE_OPTIONS = {
   '--mode': 'mode',
   '--evidence-out': 'evidenceOut',
   '--source-sha': 'sourceSha',
+  '--pr-head-sha': 'prHeadSha',
+  '--run-id': 'runId',
+  '--run-attempt': 'runAttempt',
   '--diff-digest': 'diffDigest',
+  '--sdk-manifest': 'sdkManifest',
+  '--sdk-root': 'sdkRoot',
+  '--external-consumer-result': 'externalConsumerResult',
+  '--embedtest-result': 'embedtestResult',
 };
 
 const BOOL_OPTIONS = {
   '--diagnostic-partial': 'diagnosticPartial',
   '--dirty': 'dirty',
+  '--synthetic': 'synthetic',
 };
 
 function parseCliArgs(argv) {
@@ -1109,4 +1497,5 @@ module.exports = {
   collectDifferentialCorpus,
   runVerification,
   parseCliArgs,
+  categoryStatus,
 };

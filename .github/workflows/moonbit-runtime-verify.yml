@@ -12,6 +12,7 @@ on:
       - 'upstream/**'
       - 'moon.mod'
       - 'scripts/build_moonbit_modules.mbtx'
+      - 'scripts/generate_sdk_manifest.cjs'
       - 'scripts/verify_runtime_plan.cjs'
       - 'scripts/verify_runtime_plan_test.mbtx'
       - '.github/workflows/moonbit-runtime-verify.yml'
@@ -23,7 +24,7 @@ concurrency:
 jobs:
   verify-moonbit-runtime:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -68,9 +69,11 @@ jobs:
       - name: Build MoonBit replacement modules and emit BuildPlan JSON
         run: |
           set -euo pipefail
-          mkdir -p /tmp/nodecute-artifacts
+          mkdir -p /tmp/nodecute-artifacts/modules
           moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
           test -s dist/modules/js2c_overrides.txt
+          ! grep -En '\\[pP]\{' dist/modules/path.js dist/modules/punycode.js dist/modules/querystring.js dist/modules/string_decoder.js
+          cp dist/modules/path.js dist/modules/punycode.js dist/modules/querystring.js dist/modules/string_decoder.js /tmp/nodecute-artifacts/modules/
 
           moon build --target native cmd/cute
           CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
@@ -124,23 +127,44 @@ jobs:
           PY
           )
 
+          T0=$(date +%s)
           python3 ./configure.py --ninja \
             --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" \
             $FLAGS 2>&1 | tee /tmp/nodecute-artifacts/configure.log
+          T1=$(date +%s)
+          cp config.gypi /tmp/nodecute-artifacts/config-${{ matrix.name }}.gypi
 
           # Verify non-destructive guarantee: configure.py must not mutate upstream lib/*.js
           diff -u /tmp/lib_diff_before.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_before.txt
 
-          ninja -C out/Release ${{ matrix.ninja_targets }}
-          ccache -s
+          JOBS=$(nproc)
+          ninja -C out/Release -j "$JOBS" ${{ matrix.ninja_targets }}
+          T2=$(date +%s)
+
+          ccache -s | tee /tmp/nodecute-artifacts/ccache-stats-${{ matrix.name }}.txt
+          df -h / /tmp | tee /tmp/nodecute-artifacts/disk-${{ matrix.name }}.txt
+          python3 - "$((T1 - T0))" "$((T2 - T1))" "$JOBS" "${{ matrix.name }}" << 'PY'
+          import json, sys
+          cfg_s, build_s, jobs, name = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+          out = {
+              "profile": name,
+              "configure_sec": cfg_s,
+              "compile_and_link_sec": build_s,
+              "parallel_jobs": jobs,
+          }
+          with open(f"/tmp/nodecute-artifacts/build-telemetry-{name}.json", "w") as f:
+              json.dump(out, f, indent=2)
+          PY
 
       - name: Boot, bootstrap, BuildPlan consistency & differential verification
         run: |
           set -euo pipefail
           cd /tmp/node-src
           test -s out/Release/gen/node_javascript.cc
+          TV0=$(date +%s)
+          PR_HEAD_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
 
           if [ "${{ matrix.mode }}" = "executable" ]; then
             test -x out/Release/node
@@ -153,11 +177,15 @@ jobs:
               --report /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json \
               --evidence-out /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json \
               --source-sha "${{ github.sha }}" \
+              --pr-head-sha "$PR_HEAD_SHA" \
+              --run-id "${{ github.run_id }}" \
+              --run-attempt "${{ github.run_attempt }}" \
               --mode executable
             ls -lh out/Release/node
           else
-            # Verify exact libnode.a linked into embedtest via Ninja link inputs (never find | head -n 1)
+            # 1. Verify exact libnode.a linked into embedtest via Ninja link inputs (never find | head -n 1)
             ninja -C out/Release -t inputs embedtest > /tmp/nodecute-artifacts/embedtest-inputs.txt
+            ninja -C out/Release -t commands embedtest | tail -n 1 > /tmp/nodecute-artifacts/embedtest-link-cmd.txt
             LIBNODE_REL=$(grep -E '(^|/)libnode\.a$' /tmp/nodecute-artifacts/embedtest-inputs.txt | sort -u)
             test "$(echo "$LIBNODE_REL" | wc -l)" -eq 1
             LIBNODE_A="out/Release/$LIBNODE_REL"
@@ -166,9 +194,78 @@ jobs:
             sha256sum "$LIBNODE_A" out/Release/embedtest > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
             ls -lh "$LIBNODE_A" out/Release/embedtest
 
-            EMBED_JS=$(python3 - "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" "$LIBNODE_A" "${{ matrix.name }}" "${{ github.sha }}" << 'PY'
+            # 2. Stage standalone static SDK + sdk-manifest.json
+            NODE_ABI=$(node -p 'process.versions.modules')
+            node "$GITHUB_WORKSPACE/scripts/generate_sdk_manifest.cjs" \
+              --plan /tmp/nodecute-artifacts/build-plan.json \
+              --node-src /tmp/node-src \
+              --ninja-inputs /tmp/nodecute-artifacts/embedtest-inputs.txt \
+              --ninja-link-cmd /tmp/nodecute-artifacts/embedtest-link-cmd.txt \
+              --sdk-out /tmp/nodecute-sdk \
+              --abi "$NODE_ABI"
+            cp /tmp/nodecute-sdk/sdk-manifest.json /tmp/nodecute-artifacts/sdk-manifest-${{ matrix.name }}.json
+
+            # 3. Link, boot, and verify an empty external C++ consumer project purely against /tmp/nodecute-sdk
+            rm -rf /tmp/nodecute-ext-consumer
+            mkdir -p /tmp/nodecute-ext-consumer
+            cat << 'CPP' > /tmp/nodecute-ext-consumer/main.cc
+          #include "node.h"
+          int main(int argc, char* argv[]) {
+            return node::Start(argc, argv);
+          }
+          CPP
+            g++ -std=c++20 -O2 -pthread -I/tmp/nodecute-sdk/include \
+              -c /tmp/nodecute-ext-consumer/main.cc -o /tmp/nodecute-ext-consumer/main.o
+            LINK_ARGS=$(python3 - << 'PY'
+          import json
+          m = json.load(open('/tmp/nodecute-sdk/sdk-manifest.json'))
+          archives = [f"/tmp/nodecute-sdk/{p}" for p in m['link_order']]
+          syslibs = m['system_libs']
+          print(' '.join(['-Wl,--start-group'] + archives + ['-Wl,--end-group'] + syslibs))
+          PY
+            )
+            g++ -pthread -rdynamic /tmp/nodecute-ext-consumer/main.o \
+              $LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer
+
+            EXT_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const p=require('node:path'),q=require('node:querystring'),u=require('node:punycode'),s=require('node:string_decoder'); console.log(JSON.stringify({v:process.version,p:p.posix.join('/a','b'),q:q.escape('日本語'),u:u.toASCII('日本語.jp'),s:new s.StringDecoder('utf8').end(Buffer.from('ok'))}));")
+            echo "External consumer output: $EXT_OUT"
+            python3 - "$EXT_OUT" "${{ matrix.name }}" << 'PY'
+          import hashlib, json, os, platform, sys
+          out_raw, name = sys.argv[1], sys.argv[2]
+          data = json.loads(out_raw)
+          assert data['v'] == 'v26.15.0', data
+          assert data['p'] == '/a/b', data
+          assert data['q'] == '%E6%97%A5%E6%9C%AC%E8%AA%9E', data
+          assert data['u'] == 'xn--wgv71a119e.jp', data
+          assert data['s'] == 'ok', data
+          manifest_sha = hashlib.sha256(open('/tmp/nodecute-sdk/sdk-manifest.json', 'rb').read()).hexdigest()
+          bin_bytes = open('/tmp/nodecute-ext-consumer/consumer', 'rb').read()
+          bin_sha = hashlib.sha256(bin_bytes).hexdigest()
+          arch = 'arm64' if platform.machine() in ('arm64', 'aarch64') else 'x64'
+          res = {
+              'sdk_manifest_sha256': manifest_sha,
+              'binary_sha256': bin_sha,
+              'binary_bytes': len(bin_bytes),
+              'compile_ok': True,
+              'link_ok': True,
+              'boot_ok': True,
+              'builtins_ok': True,
+              'exit_code': 0,
+              'target_os': 'linux',
+              'target_arch': arch,
+              'profile': name,
+              'node_version': data['v'],
+          }
+          with open(f'/tmp/nodecute-artifacts/external-consumer-result-{name}.json', 'w') as f:
+              json.dump(res, f, indent=2)
+          PY
+
+            # 4. Run embedtest separately for full BuildPlan + 5-section differential verification
+            EMBED_JS=$(python3 - "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" "$LIBNODE_A" "${{ matrix.name }}" "${{ github.sha }}" "$PR_HEAD_SHA" "${{ github.run_id }}" "${{ github.run_attempt }}" << 'PY'
           import json, os, sys
-          script_path, libnode_a, name, sha = sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3], sys.argv[4]
+          script_path, libnode_a, name, sha, pr_sha, run_id, run_attempt = (
+              sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
+          )
           opts = {
               "planPath": "/tmp/nodecute-artifacts/build-plan.json",
               "binaryPath": libnode_a,
@@ -176,7 +273,13 @@ jobs:
               "diffAgainst": "/tmp/nodecute-artifacts/upstream-diff.json",
               "reportPath": f"/tmp/nodecute-artifacts/verify-report-{name}.json",
               "evidenceOut": f"/tmp/nodecute-artifacts/integration-evidence-{name}.json",
+              "sdkManifest": f"/tmp/nodecute-artifacts/sdk-manifest-{name}.json",
+              "sdkRoot": "/tmp/nodecute-sdk",
+              "externalConsumerResult": f"/tmp/nodecute-artifacts/external-consumer-result-{name}.json",
               "sourceSha": sha,
+              "prHeadSha": pr_sha,
+              "runId": run_id,
+              "runAttempt": run_attempt,
               "mode": "libnode-static",
               "throwOnFail": True,
           }
@@ -186,10 +289,56 @@ jobs:
             ./out/Release/embedtest "$EMBED_JS"
           fi
 
+          TV1=$(date +%s)
+          echo "verify_sec=$((TV1 - TV0))" >> /tmp/nodecute-artifacts/verify-timing-${{ matrix.name }}.txt
           test -s /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json
           test -s /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json
           cat /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json
           cat /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json
+
+      - name: Emit fallback evidence on pre-boot failure or cancellation
+        if: failure() || cancelled()
+        run: |
+          python3 - "${{ matrix.name }}" "${{ matrix.mode }}" "${{ github.sha }}" "${{ github.event.pull_request.head.sha || github.sha }}" "${{ github.run_id }}" "${{ github.run_attempt }}" "${{ job.status }}" << 'PY'
+          import hashlib, json, os, platform, sys
+          name, mode, sha, pr_sha, run_id, run_attempt, job_status = sys.argv[1:8]
+          ev_path = f"/tmp/nodecute-artifacts/integration-evidence-{name}.json"
+          if os.path.exists(ev_path) and os.path.getsize(ev_path) > 0:
+              sys.exit(0)
+          os.makedirs("/tmp/nodecute-artifacts", exist_ok=True)
+          artifacts = []
+          for fn in ("build-plan.json", "configure.log", f"build-telemetry-{name}.json"):
+              p = os.path.join("/tmp/nodecute-artifacts", fn)
+              if os.path.exists(p):
+                  b = open(p, "rb").read()
+                  artifacts.append({"name": fn, "sha256": hashlib.sha256(b).hexdigest(), "bytes": len(b)})
+          arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"
+          ev = {
+              "schemaVersion": 1,
+              "repository": "f4ah6o/nodecute",
+              "sourceSha": sha,
+              "prHeadSha": pr_sha,
+              "runId": str(run_id),
+              "runAttempt": str(run_attempt),
+              "dirty": False,
+              "measured": False,
+              "os": "linux",
+              "arch": arch,
+              "toolchain": {"node": "v26.15.0"},
+              "profile": name,
+              "dependencies": {"nodejs": "v26.15.0@d818f1a89471e73fe9d139b743784b7a9d24224c"},
+              "metrics": {"job_status": job_status},
+              "artifacts": artifacts,
+              "checks": [
+                  {"id": "nodecute.plan", "status": "NOT_RUN", "detail": f"NOT_RUN: job ended with status={job_status} before verification completed", "evidence": ""},
+                  {"id": "nodecute.bootstrap", "status": "FAIL" if job_status == "failure" else "NOT_RUN", "detail": f"job_status={job_status}", "evidence": ""},
+                  {"id": "nodecute.libnode.link", "status": "SKIP" if mode == "executable" else "NOT_RUN", "detail": f"mode={mode} job_status={job_status}", "evidence": ""},
+                  {"id": "nodecute.modules.diff", "status": "NOT_RUN", "detail": f"NOT_RUN: job_status={job_status}", "evidence": ""},
+              ],
+          }
+          with open(ev_path, "w") as f:
+              json.dump(ev, f, indent=2)
+          PY
 
       - name: Upload verification artifacts (always)
         if: always()

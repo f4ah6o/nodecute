@@ -96,7 +96,7 @@ pub fn verify_diff_corpus_json(
 }
 
 ///|
-/// Normalize architecture identifiers for the R3 integration-evidence contract.
+/// Normalize architecture identifiers for the R3/R4 integration-evidence contract.
 /// Why normalize amd64 -> x64: nodecute targets use Go/Debian-style linux-amd64
 /// while cross-repo evidence consumers require x64 | arm64.
 pub fn normalize_arch(raw : String) -> String {
@@ -108,7 +108,7 @@ pub fn normalize_arch(raw : String) -> String {
 }
 
 ///|
-/// Map nodecute's native 4-state status into the R3 cross-repo status taxonomy
+/// Map nodecute's native 4-state status into the R3/R4 cross-repo status taxonomy
 /// while preserving the original status and reason in detail.
 /// Why never map EXCLUDED or SKIPPED to PASS: physical elimination and skipped
 /// checks are distinct from positive execution passes.
@@ -119,6 +119,35 @@ pub fn map_nodecute_status(native_status : String) -> String {
     "EXCLUDED" | "SKIPPED" | "SKIP" => "SKIP"
     "NOT_RUN" => "NOT_RUN"
     _ => "FAIL"
+  }
+}
+
+///|
+/// Aggregate a category's native check statuses without letting SKIPPED-only
+/// categories masquerade as PASS.
+pub fn category_status(statuses : Array[String]) -> String {
+  if statuses.is_empty() {
+    return "NOT_RUN"
+  }
+  let mut has_pass_or_excluded = false
+  let mut all_skipped = true
+  for s in statuses {
+    if s == "FAIL" {
+      return "FAIL"
+    }
+    if s != "SKIPPED" && s != "SKIP" {
+      all_skipped = false
+    }
+    if s == "PASS" || s == "EXCLUDED" {
+      has_pass_or_excluded = true
+    }
+  }
+  if all_skipped {
+    "SKIP"
+  } else if has_pass_or_excluded {
+    "PASS"
+  } else {
+    "NOT_RUN"
   }
 }
 
@@ -134,6 +163,227 @@ fn is_lower_hex(s : String, expected_len : Int) -> Bool {
     }
   }
   true
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct SdkArchive {
+  logical_name : String
+  relative_path : String
+  sha256 : String
+  bytes : Int64
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct SdkArchiveMapping {
+  nodecute_path : String
+  consumer_path : String
+  sha256 : String
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct SdkManifest {
+  schema_version : Int
+  profile : String
+  build_mode : String
+  target : String
+  os : String
+  arch : String
+  abi : String
+  upstream_tag : String
+  upstream_commit : String
+  configure_flags : Array[String]
+  patches : Array[String]
+  headers : Array[String]
+  link_order : Array[String]
+  system_libs : Array[String]
+  archives : Array[SdkArchive]
+  archive_mapping : Array[SdkArchiveMapping]
+}
+
+///|
+pub fn SdkManifest::validate(
+  self : SdkManifest,
+  plan : @plan.BuildPlan,
+) -> Result[Unit, Array[String]] {
+  let errors : Array[String] = []
+  if self.schema_version != 1 {
+    errors.push("sdk-manifest schemaVersion must be 1")
+  }
+  if self.profile != plan.profile_name {
+    errors.push(
+      "sdk-manifest profile mismatch: got '" +
+      self.profile +
+      "', expected '" +
+      plan.profile_name +
+      "'",
+    )
+  }
+  if self.build_mode != plan.build_mode {
+    errors.push(
+      "sdk-manifest build_mode mismatch: got '" +
+      self.build_mode +
+      "', expected '" +
+      plan.build_mode +
+      "'",
+    )
+  }
+  if self.build_mode != "libnode-static" {
+    errors.push("sdk-manifest is only valid for build_mode 'libnode-static'")
+  }
+  if self.target != plan.target {
+    errors.push(
+      "sdk-manifest target mismatch: got '" +
+      self.target +
+      "', expected '" +
+      plan.target +
+      "'",
+    )
+  }
+  if self.os != "linux" && self.os != "darwin" {
+    errors.push("sdk-manifest os must be 'linux' or 'darwin'")
+  }
+  if self.arch != "x64" && self.arch != "arm64" {
+    errors.push("sdk-manifest arch must be 'x64' or 'arm64'")
+  }
+  if self.abi == "" {
+    errors.push("sdk-manifest abi must be non-empty")
+  }
+  if self.upstream_tag != plan.upstream_tag {
+    errors.push("sdk-manifest upstream_tag mismatch")
+  }
+  if self.upstream_commit != plan.upstream_commit {
+    errors.push("sdk-manifest upstream_commit mismatch")
+  }
+  if self.configure_flags != plan.configure_flags {
+    errors.push("sdk-manifest configure_flags do not match BuildPlan")
+  }
+  if self.patches != plan.patches {
+    errors.push("sdk-manifest patches do not match BuildPlan")
+  }
+  if self.headers.is_empty() {
+    errors.push("sdk-manifest headers must be non-empty")
+  }
+  if self.link_order.is_empty() {
+    errors.push("sdk-manifest link_order must be non-empty")
+  }
+  if self.system_libs.is_empty() {
+    errors.push("sdk-manifest system_libs must be non-empty")
+  }
+  if self.archives.is_empty() {
+    errors.push("sdk-manifest archives must be non-empty")
+  }
+  let mut has_libnode = false
+  let seen_paths : Array[String] = []
+  for a in self.archives {
+    if a.logical_name == "" || a.relative_path == "" {
+      errors.push("sdk-manifest archive name/path must be non-empty")
+    } else if seen_paths.contains(a.relative_path) {
+      errors.push("duplicate sdk-manifest archive path '" + a.relative_path + "'")
+    } else {
+      seen_paths.push(a.relative_path)
+    }
+    if !is_lower_hex(a.sha256, 64) {
+      errors.push("sdk-manifest archive '" + a.relative_path + "' sha256 must be 64-char lowercase hex")
+    }
+    if a.bytes <= 0L {
+      errors.push("sdk-manifest archive '" + a.relative_path + "' bytes must be positive")
+    }
+    if a.logical_name == "libnode.a" {
+      has_libnode = true
+    }
+  }
+  if !has_libnode {
+    errors.push("sdk-manifest archives must contain logical_name 'libnode.a'")
+  }
+  if self.archive_mapping.is_empty() {
+    errors.push("sdk-manifest archive_mapping must be non-empty")
+  } else {
+    for m in self.archive_mapping {
+      if m.nodecute_path == "" || m.consumer_path == "" || !is_lower_hex(m.sha256, 64) {
+        errors.push("sdk-manifest archive_mapping entry has invalid path or sha256")
+      }
+    }
+  }
+  if errors.is_empty() {
+    Ok(())
+  } else {
+    Err(errors)
+  }
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct ExternalConsumerResult {
+  sdk_manifest_sha256 : String
+  binary_sha256 : String
+  binary_bytes : Int64
+  compile_ok : Bool
+  link_ok : Bool
+  boot_ok : Bool
+  builtins_ok : Bool
+  exit_code : Int
+  target_os : String
+  target_arch : String
+  profile : String
+  node_version : String
+}
+
+///|
+pub fn ExternalConsumerResult::validate(
+  self : ExternalConsumerResult,
+  expected_manifest_sha256 : String,
+  expected_os : String,
+  expected_arch : String,
+  expected_profile : String,
+) -> Result[Unit, Array[String]] {
+  let errors : Array[String] = []
+  if !is_lower_hex(self.sdk_manifest_sha256, 64) ||
+    self.sdk_manifest_sha256 != expected_manifest_sha256 {
+    errors.push("external consumer sdk_manifest_sha256 mismatch")
+  }
+  if !is_lower_hex(self.binary_sha256, 64) {
+    errors.push("external consumer binary_sha256 must be 64-char lowercase hex")
+  }
+  if self.binary_bytes <= 0L {
+    errors.push("external consumer binary_bytes must be positive")
+  }
+  if !self.compile_ok {
+    errors.push("external consumer compile_ok is false")
+  }
+  if !self.link_ok {
+    errors.push("external consumer link_ok is false")
+  }
+  if !self.boot_ok {
+    errors.push("external consumer boot_ok is false")
+  }
+  if !self.builtins_ok {
+    errors.push("external consumer builtins_ok is false")
+  }
+  if self.exit_code != 0 {
+    errors.push(
+      "external consumer exited with non-zero code " + self.exit_code.to_string(),
+    )
+  }
+  if self.target_os != expected_os {
+    errors.push("external consumer target_os mismatch")
+  }
+  if self.target_arch != expected_arch {
+    errors.push("external consumer target_arch mismatch")
+  }
+  if self.profile != expected_profile {
+    errors.push("external consumer profile mismatch")
+  }
+  if self.node_version == "" {
+    errors.push("external consumer node_version must be non-empty")
+  }
+  if errors.is_empty() {
+    Ok(())
+  } else {
+    Err(errors)
+  }
 }
 
 ///|
@@ -159,6 +409,9 @@ pub(all) struct IntegrationEvidence {
   schema_version : Int
   repository : String
   source_sha : String
+  pr_head_sha : String
+  run_id : String
+  run_attempt : String
   dirty : Bool
   diff_digest : String
   measured : Bool
@@ -173,7 +426,7 @@ pub(all) struct IntegrationEvidence {
 }
 
 ///|
-/// Required check IDs for f4ah6o/nodecute under the R3 contract.
+/// Required check IDs for f4ah6o/nodecute under the R3/R4 contract.
 pub fn required_evidence_check_ids(plan : @plan.BuildPlan) -> Array[String] {
   let ids = [
     "nodecute.plan",
@@ -199,6 +452,9 @@ pub fn IntegrationEvidence::validate(
   }
   if !is_lower_hex(self.source_sha, 40) {
     errors.push("sourceSha must be a 40-char lowercase hex SHA")
+  }
+  if self.pr_head_sha != "" && !is_lower_hex(self.pr_head_sha, 40) {
+    errors.push("prHeadSha must be a 40-char lowercase hex SHA when provided")
   }
   if self.dirty && !is_lower_hex(self.diff_digest, 64) {
     errors.push("dirty=true requires a 64-char lowercase hex diffDigest")
@@ -308,6 +564,15 @@ pub fn IntegrationEvidence::to_json_string(
     "metrics": Json::object(self.metrics),
     "artifacts": Json::array(arts),
     "checks": Json::array(chks),
+  }
+  if self.pr_head_sha != "" {
+    root["prHeadSha"] = Json::string(self.pr_head_sha)
+  }
+  if self.run_id != "" {
+    root["runId"] = Json::string(self.run_id)
+  }
+  if self.run_attempt != "" {
+    root["runAttempt"] = Json::string(self.run_attempt)
   }
   if self.dirty {
     root["diffDigest"] = Json::string(self.diff_digest)
