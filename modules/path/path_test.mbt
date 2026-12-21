@@ -1,25 +1,40 @@
 ///|
-/// Verify POSIX path normalize, join, resolve, dirname, basename, extname, and relative.
+/// Verify POSIX and Win32 path operations and matchesGlob match Node.js v26.15.0 semantics.
 test "path posix operations match Node.js semantics" {
-  assert_true(@path.posix_is_absolute("/foo/bar"))
-  assert_false(@path.posix_is_absolute("foo/bar"))
-  assert_eq(@path.posix_normalize("/foo/bar//baz/asdf/quux/.."), "/foo/bar/baz/asdf")
-  assert_eq(@path.posix_normalize("foo/bar/../baz/"), "foo/baz/")
-  assert_eq(@path.posix_normalize(""), ".")
-  assert_eq(@path.posix_join(["/foo", "bar", "baz/asdf", "quux", ".."]), "/foo/bar/baz/asdf")
-  assert_eq(@path.posix_resolve(["/foo/bar", "./baz"], "/cwd"), "/foo/bar/baz")
-  assert_eq(@path.posix_resolve(["foo/bar", "baz"], "/cwd"), "/cwd/foo/bar/baz")
-  assert_eq(@path.posix_dirname("/foo/bar/baz/asdf/quux"), "/foo/bar/baz/asdf")
-  assert_eq(@path.posix_dirname("/foo"), "/")
-  assert_eq(@path.posix_dirname("foo"), ".")
-  assert_eq(@path.posix_basename("/foo/bar/baz.html", ""), "baz.html")
-  assert_eq(@path.posix_basename("/foo/bar/baz.html", ".html"), "baz")
-  assert_eq(@path.posix_extname("index.html"), ".html")
-  assert_eq(@path.posix_extname("index.coffee.md"), ".md")
-  assert_eq(@path.posix_extname(".index"), "")
-  assert_eq(@path.posix_extname(".."), "")
+  assert_true(@path.export_absolute("/foo/bar", false))
+  assert_false(@path.export_absolute("foo/bar", false))
+  assert_eq(@path.export_normalize("/foo/bar//baz/asdf/quux/..", false), "/foo/bar/baz/asdf")
+  assert_eq(@path.export_normalize("foo/bar/../baz/", false), "foo/baz/")
+  assert_eq(@path.export_normalize("", false), ".")
+  assert_eq(@path.export_join(["/foo", "bar", "baz/asdf", "quux", ".."], false), "/foo/bar/baz/asdf")
+  assert_eq(@path.export_dirname("/foo/bar/baz/asdf/quux", false), "/foo/bar/baz/asdf")
+  assert_eq(@path.export_dirname("/foo", false), "/")
+  assert_eq(@path.export_dirname("foo", false), ".")
+  assert_eq(@path.export_basename("/foo/bar/baz.html", "", false), "baz.html")
+  assert_eq(@path.export_basename("/foo/bar/baz.html", ".html", false), "baz")
+  assert_eq(@path.export_extname("index.html", false), ".html")
+  assert_eq(@path.export_extname("index.coffee.md", false), ".md")
+  assert_eq(@path.export_extname(".index", false), "")
+  assert_eq(@path.export_extname("..", false), "")
   assert_eq(
-    @path.posix_relative("/data/orandea/test/aaa", "/data/orandea/impl/bbb", "/"),
+    @path.export_relative("/data/orandea/test/aaa", "/data/orandea/impl/bbb", false),
     "../../impl/bbb",
   )
+  assert_true(@path.export_matches_glob("/foo/bar/baz.js", "/foo/**/*.js", false))
+  assert_false(@path.export_matches_glob("/foo/bar/baz.ts", "/foo/**/*.js", false))
+}
+
+///|
+test "path win32 operations handle drives, UNC, mixed slashes, and glob" {
+  assert_true(@path.export_absolute("C:\\foo\\bar", true))
+  assert_true(@path.export_absolute("\\\\server\\share\\file", true))
+  assert_false(@path.export_absolute("C:foo\\bar", true))
+  assert_eq(@path.export_normalize("C:\\temp\\\\foo\\bar\\..\\", true), "C:\\temp\\foo\\")
+  assert_eq(@path.export_normalize("C:////temp\\\\/\\/\\/foo/bar", true), "C:\\temp\\foo\\bar")
+  assert_eq(@path.export_join(["C:\\foo", "bar", "baz\\.."], true), "C:\\foo\\bar")
+  assert_eq(@path.export_dirname("C:\\foo\\bar\\baz.txt", true), "C:\\foo\\bar")
+  assert_eq(@path.export_basename("C:\\foo\\bar\\baz.txt", ".txt", true), "baz")
+  assert_eq(@path.export_namespaced("C:\\foo\\bar", "C:\\foo\\bar"), "\\\\?\\C:\\foo\\bar")
+  assert_eq(@path.export_namespaced("\\\\server\\share\\a", "\\\\server\\share\\a"), "\\\\?\\UNC\\server\\share\\a")
+  assert_true(@path.export_matches_glob("C:\\foo\\bar.js", "c:\\foo\\*.js", true))
 }

@@ -83,12 +83,18 @@ fn querystring_adapter() -> String {
     #|function escape(str) {
     #|  return __mbt_exports.escape(String(str));
     #|}
-    #|function unescape(str) {
-    #|  return __mbt_exports.unescape(String(str));
+    #|function unescape(str, decodeSpaces) {
+    #|  const s = String(str);
+    #|  try {
+    #|    return decodeURIComponent(s);
+    #|  } catch {
+    #|    return __mbt_exports.unescape(s, Boolean(decodeSpaces));
+    #|  }
     #|}
     #|function unescapeBuffer(str, decodeSpaces) {
-    #|  const s = decodeSpaces ? String(str).replace(/\+/g, ' ') : String(str);
-    #|  return Buffer.from(unescape(s), 'utf8');
+    #|  const bytes = __mbt_exports.unescapeBytes(String(str), Boolean(decodeSpaces));
+    #|  const Buf = typeof Buffer !== 'undefined' ? Buffer : require('buffer').Buffer;
+    #|  return Buf.from(bytes);
     #|}
     #|function parse(qs, sep, eq, options) {
     #|  const obj = Object.create(null);
@@ -98,14 +104,22 @@ fn querystring_adapter() -> String {
     #|  const maxKeys = options && typeof options.maxKeys === 'number' ? options.maxKeys : 1000;
     #|  const decodeFn = options && typeof options.decodeURIComponent === 'function' ? options.decodeURIComponent : null;
     #|  if (decodeFn) {
+    #|    const decodeCustom = (str) => {
+    #|      const replaced = str.replace(/\+/g, '%20');
+    #|      try {
+    #|        return decodeFn(replaced);
+    #|      } catch {
+    #|        return unescape(replaced, true);
+    #|      }
+    #|    };
     #|    const parts = qs.split(effectiveSep);
     #|    const limit = maxKeys > 0 ? Math.min(parts.length, maxKeys) : parts.length;
     #|    for (let i = 0; i < limit; i++) {
     #|      const p = parts[i];
     #|      if (!p) continue;
     #|      const idx = p.indexOf(effectiveEq);
-    #|      const k = decodeFn(idx >= 0 ? p.slice(0, idx) : p);
-    #|      const v = idx >= 0 ? decodeFn(p.slice(idx + effectiveEq.length)) : '';
+    #|      const k = decodeCustom(idx >= 0 ? p.slice(0, idx) : p);
+    #|      const v = idx >= 0 ? decodeCustom(p.slice(idx + effectiveEq.length)) : '';
     #|      if (obj[k] === undefined) obj[k] = v;
     #|      else if (Array.isArray(obj[k])) obj[k].push(v);
     #|      else obj[k] = [obj[k], v];
@@ -125,6 +139,7 @@ fn querystring_adapter() -> String {
     #|function stringifyPrimitive(v) {
     #|  if (typeof v === 'string') return v;
     #|  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    #|  if (typeof v === 'bigint') return '' + v;
     #|  if (typeof v === 'boolean') return v ? 'true' : 'false';
     #|  return '';
     #|}
@@ -164,89 +179,122 @@ fn querystring_adapter() -> String {
 ///|
 fn path_adapter() -> String {
   let s =
-    #|function assertStr(p, name) {
-    #|  if (typeof p !== 'string') {
-    #|    const err = new TypeError(`The "${name}" argument must be of type string. Received ${typeof p}`);
-    #|    err.code = 'ERR_INVALID_ARG_TYPE';
-    #|    throw err;
-    #|  }
-    #|}
-    #|function posixParse(p) {
-    #|  assertStr(p, 'path');
-    #|  const ret = { root: '', dir: '', base: '', ext: '', name: '' };
-    #|  if (p.length === 0) return ret;
-    #|  ret.root = p.charCodeAt(0) === 47 ? '/' : '';
-    #|  ret.base = __mbt_exports.posixBasename(p, '');
-    #|  ret.ext = __mbt_exports.posixExtname(p);
-    #|  ret.name = ret.ext.length > 0 ? ret.base.slice(0, ret.base.length - ret.ext.length) : ret.base;
-    #|  if (ret.base.length === 0) {
-    #|    ret.dir = ret.root;
+    #|// Adapted from f4ah6o/node.mbt lib/path.js (commit b9b8969dbb70d8715d2d7fe65d807377edcba29e, MIT).
+    #|const core = __mbt_exports;
+    #|
+    #|function invalidPathArgument(name, expected, value) {
+    #|  let received;
+    #|  if (value == null) {
+    #|    received = String(value);
+    #|  } else if (typeof value === 'object') {
+    #|    const type = value.constructor && value.constructor.name;
+    #|    if (typeof type === 'string' && type) received = 'an instance of ' + type;
+    #|    else if (Object.getPrototypeOf(value) === null) {
+    #|      received = '[Object: null prototype]' + (Object.keys(value).length ? '' : ' {}');
+    #|    } else received = '[Object]';
+    #|  } else if (typeof value === 'function') {
+    #|    received = 'function ' + value.name;
     #|  } else {
-    #|    const d = __mbt_exports.posixDirname(p);
-    #|    ret.dir = (d === '.' && !p.startsWith('./') && !p.startsWith('/')) ? '' : d;
+    #|    let literal = String(value);
+    #|    if (typeof value === 'bigint') literal += 'n';
+    #|    if (Object.is(value, -0)) literal = '-0';
+    #|    if (typeof value === 'string' || typeof value === 'symbol') {
+    #|      if (literal.length > 28) literal = literal.slice(0, 25) + '...';
+    #|      if (typeof value === 'string') {
+    #|        literal = literal.includes("'") ? JSON.stringify(literal) : "'" + literal + "'";
+    #|      }
+    #|    }
+    #|    received = 'type ' + typeof value + ' (' + literal + ')';
     #|  }
-    #|  return ret;
+    #|  const err = new TypeError('The "' + name + '" argument must be of type ' +
+    #|    expected + '. Received ' + received);
+    #|  err.code = 'ERR_INVALID_ARG_TYPE';
+    #|  throw err;
     #|}
-    #|function posixFormat(pathObject) {
-    #|  if (pathObject === null || typeof pathObject !== 'object') {
-    #|    const err = new TypeError('The "pathObject" argument must be of type object.');
-    #|    err.code = 'ERR_INVALID_ARG_TYPE';
-    #|    throw err;
+    #|
+    #|function pathString(value, name = 'path') {
+    #|  if (typeof value !== 'string') invalidPathArgument(name, 'string', value);
+    #|  return value;
+    #|}
+    #|
+    #|function currentDirectory(device) {
+    #|  const proc = typeof process !== 'undefined' ? process : undefined;
+    #|  const cwd = (device && proc && proc.env && proc.env['=' + device]) ||
+    #|    (proc && typeof proc.cwd === 'function' ? proc.cwd() : '/');
+    #|  if (device && cwd[2] === '\\' &&
+    #|      cwd.slice(0, 2).toLowerCase() !== device.toLowerCase()) return device + '\\';
+    #|  return cwd;
+    #|}
+    #|
+    #|function makePath(windows) {
+    #|  function resolve(...paths) {
+    #|    return core.resolve(paths.length, i => pathString(paths[i], 'paths[' + i + ']'),
+    #|      currentDirectory, windows);
     #|  }
-    #|  const dir = pathObject.dir || pathObject.root || '';
-    #|  const base = pathObject.base || ((pathObject.name || '') + (pathObject.ext || ''));
-    #|  if (!dir) return base;
-    #|  return dir === pathObject.root ? dir + base : dir + '/' + base;
+    #|  function toNamespacedPath(path) {
+    #|    return windows && typeof path === 'string' && path.length
+    #|      ? core.namespaced(path, resolve(path)) : path;
+    #|  }
+    #|  return {
+    #|    resolve,
+    #|    normalize(path) {
+    #|      return core.normalize(pathString(path), windows);
+    #|    },
+    #|    isAbsolute(path) {
+    #|      return core.absolute(pathString(path), windows);
+    #|    },
+    #|    join(...paths) {
+    #|      for (let i = 0; i < paths.length; i++) pathString(paths[i]);
+    #|      return core.join(paths, windows);
+    #|    },
+    #|    relative(from, to) {
+    #|      pathString(from, 'from');
+    #|      pathString(to, 'to');
+    #|      return from === to ? '' : core.relative(resolve(from), resolve(to), windows);
+    #|    },
+    #|    toNamespacedPath,
+    #|    dirname(path) {
+    #|      return core.dirname(pathString(path), windows);
+    #|    },
+    #|    basename(path, suffix) {
+    #|      if (suffix !== undefined) pathString(suffix, 'suffix');
+    #|      return core.basename(pathString(path), suffix ?? '', windows);
+    #|    },
+    #|    extname(path) {
+    #|      return core.extname(pathString(path), windows);
+    #|    },
+    #|    format(object) {
+    #|      if (object === null || typeof object !== 'object' || Array.isArray(object)) {
+    #|        invalidPathArgument('pathObject', 'object', object);
+    #|      }
+    #|      const dir = object.dir || object.root;
+    #|      const base = object.base;
+    #|      if (!dir && base) return base;
+    #|      return core.format(String(dir || ''), dir === object.root,
+    #|        String(base || ''), base ? '' : String(object.name || ''),
+    #|        base ? '' : String(object.ext || ''), windows);
+    #|    },
+    #|    parse(path) {
+    #|      const [root, dir, base, ext, name] = core.parse(pathString(path), windows);
+    #|      return { root, dir, base, ext, name };
+    #|    },
+    #|    matchesGlob(path, pattern) {
+    #|      return core.matchesGlob(pathString(path), pathString(pattern, 'pattern'), windows);
+    #|    },
+    #|    sep: windows ? '\\' : '/',
+    #|    delimiter: windows ? ';' : ':',
+    #|    win32: null,
+    #|    posix: null,
+    #|    _makeLong: toNamespacedPath,
+    #|  };
     #|}
-    #|const posix = {
-    #|  resolve(...args) {
-    #|    for (let i = 0; i < args.length; i++) assertStr(args[i], `paths[${i}]`);
-    #|    const cwd = (typeof process !== 'undefined' && process && typeof process.cwd === 'function') ? process.cwd() : '/';
-    #|    return __mbt_exports.posixResolveJson(JSON.stringify(args), cwd);
-    #|  },
-    #|  normalize(p) {
-    #|    assertStr(p, 'path');
-    #|    return __mbt_exports.posixNormalize(p);
-    #|  },
-    #|  isAbsolute(p) {
-    #|    assertStr(p, 'path');
-    #|    return __mbt_exports.posixIsAbsolute(p);
-    #|  },
-    #|  join(...args) {
-    #|    for (let i = 0; i < args.length; i++) assertStr(args[i], `paths[${i}]`);
-    #|    return __mbt_exports.posixJoinJson(JSON.stringify(args));
-    #|  },
-    #|  relative(from, to) {
-    #|    assertStr(from, 'from');
-    #|    assertStr(to, 'to');
-    #|    const cwd = (typeof process !== 'undefined' && process && typeof process.cwd === 'function') ? process.cwd() : '/';
-    #|    return __mbt_exports.posixRelative(from, to, cwd);
-    #|  },
-    #|  toNamespacedPath(p) { return p; },
-    #|  dirname(p) {
-    #|    assertStr(p, 'path');
-    #|    return __mbt_exports.posixDirname(p);
-    #|  },
-    #|  basename(p, suffix) {
-    #|    assertStr(p, 'path');
-    #|    if (suffix !== undefined) assertStr(suffix, 'suffix');
-    #|    return __mbt_exports.posixBasename(p, suffix === undefined ? '' : suffix);
-    #|  },
-    #|  extname(p) {
-    #|    assertStr(p, 'path');
-    #|    return __mbt_exports.posixExtname(p);
-    #|  },
-    #|  format: posixFormat,
-    #|  parse: posixParse,
-    #|  sep: '/',
-    #|  delimiter: ':',
-    #|  posix: null,
-    #|  win32: null,
-    #|  _makeLong(p) { return p; },
-    #|};
-    #|posix.posix = posix;
-    #|posix.win32 = posix;
-    #|module.exports = posix;
+    #|
+    #|const posix = makePath(false);
+    #|const win32 = makePath(true);
+    #|posix.posix = win32.posix = posix;
+    #|posix.win32 = win32.win32 = win32;
+    #|const defaultExport = (typeof process !== 'undefined' && process && process.platform === 'win32') ? win32 : posix;
+    #|module.exports = defaultExport;
   s
 }
 
@@ -256,16 +304,35 @@ fn differential_verify_script() -> String {
     #|const assert = require('node:assert/strict');
     #|const fs = require('node:fs');
     #|const path = require('node:path');
+    #|const vm = require('node:vm');
     #|const nodePuny = require('node:punycode');
     #|const nodeQs = require('node:querystring');
     #|const nodePath = require('node:path');
-    #|const mbtPuny = require(path.join(__dirname, 'punycode.js'));
-    #|const mbtQs = require(path.join(__dirname, 'querystring.js'));
-    #|const mbtPath = require(path.join(__dirname, 'path.js'));
+    #|
+    #|// 0. Bootstrap-isolation check: load every generated module in a clean VM
+    #|// context without Web globals (TextEncoder, TextDecoder, Buffer, URL, process).
     #|for (const id of ['punycode', 'querystring', 'path']) {
     #|  const src = fs.readFileSync(path.join(__dirname, id + '.js'), 'utf8');
     #|  assert.ok(src.includes('nodecute:moonbit-module:' + id), 'missing provenance marker for ' + id);
+    #|  const mod = { exports: {} };
+    #|  const sandbox = {
+    #|    module: mod,
+    #|    exports: mod.exports,
+    #|    require: () => { throw new Error('unexpected top-level require during bootstrap in ' + id); },
+    #|    TextEncoder: undefined,
+    #|    TextDecoder: undefined,
+    #|    Buffer: undefined,
+    #|    URL: undefined,
+    #|    process: undefined,
+    #|  };
+    #|  vm.runInNewContext(src, sandbox, { filename: id + '.js' });
+    #|  assert.ok(mod.exports && typeof mod.exports === 'object', 'bootstrap load returned invalid exports for ' + id);
     #|}
+    #|
+    #|const mbtPuny = require(path.join(__dirname, 'punycode.js'));
+    #|const mbtQs = require(path.join(__dirname, 'querystring.js'));
+    #|const mbtPath = require(path.join(__dirname, 'path.js'));
+    #|
     #|// 1. Differential punycode
     #|for (const s of ['mañana', '☃-⌘', '日本語', 'abc', '']) {
     #|  assert.equal(mbtPuny.encode(s), nodePuny.encode(s));
@@ -275,27 +342,85 @@ fn differential_verify_script() -> String {
     #|  assert.equal(mbtPuny.toASCII(d), nodePuny.toASCII(d));
     #|  assert.equal(mbtPuny.toUnicode(mbtPuny.toASCII(d)), nodePuny.toUnicode(nodePuny.toASCII(d)));
     #|}
-    #|// 2. Differential querystring
-    #|for (const s of ['hello world!', 'a=1&b=2', '日本語', 'foo+bar%20baz']) {
+    #|
+    #|// 2. Differential querystring (UTF-8, 4-byte emoji, broken escapes, unescapeBuffer, duplicate keys)
+    #|for (const s of ['hello world!', 'a=1&b=2', '日本語', '🚀✨', 'foo+bar%20baz', 'bad%ZZesc', 'trail%2']) {
     #|  assert.equal(mbtQs.escape(s), nodeQs.escape(s));
     #|  assert.equal(mbtQs.unescape(mbtQs.escape(s)), nodeQs.unescape(nodeQs.escape(s)));
+    #|  assert.equal(mbtQs.unescape(s), nodeQs.unescape(s));
+    #|  assert.equal(mbtQs.unescape(s, true), nodeQs.unescape(s, true));
+    #|  assert.equal(mbtQs.unescape(s, false), nodeQs.unescape(s, false));
+    #|  assert.deepEqual(mbtQs.unescapeBuffer(s, true), nodeQs.unescapeBuffer(s, true));
+    #|  assert.deepEqual(mbtQs.unescapeBuffer(s, false), nodeQs.unescapeBuffer(s, false));
     #|}
+    #|assert.deepEqual(mbtQs.unescapeBuffer('%E6%97%A5%E6%9C%AC%E8%AA%9E', true), nodeQs.unescapeBuffer('%E6%97%A5%E6%9C%AC%E8%AA%9E', true));
+    #|assert.deepEqual(mbtQs.unescapeBuffer('%FF%FE+a', true), nodeQs.unescapeBuffer('%FF%FE+a', true));
     #|assert.deepEqual(Object.assign({}, mbtQs.parse('foo=bar&abc=xyz&abc=123&empty=')), Object.assign({}, nodeQs.parse('foo=bar&abc=xyz&abc=123&empty=')));
+    #|assert.deepEqual(Object.assign({}, mbtQs.parse('q=foo+bar%20baz')), Object.assign({}, nodeQs.parse('q=foo+bar%20baz')));
     #|assert.deepEqual(Object.assign({}, mbtQs.parse('k1:v1;k2:v2', ';', ':')), Object.assign({}, nodeQs.parse('k1:v1;k2:v2', ';', ':')));
     #|assert.equal(mbtQs.stringify({ foo: 'bar', baz: ['qux', 'quux'], corge: '' }), nodeQs.stringify({ foo: 'bar', baz: ['qux', 'quux'], corge: '' }));
+    #|// Custom decodeURIComponent/encodeURIComponent + BigInt parity with Node v26.15.0
+    #|assert.deepEqual(
+    #|  Object.assign({}, mbtQs.parse('a+b=x+y', '&', '=', { decodeURIComponent: s => s })),
+    #|  Object.assign({}, nodeQs.parse('a+b=x+y', '&', '=', { decodeURIComponent: s => s })),
+    #|);
+    #|assert.deepEqual(
+    #|  Object.assign({}, mbtQs.parse('q=%ZZ', '&', '=', { decodeURIComponent })),
+    #|  Object.assign({}, nodeQs.parse('q=%ZZ', '&', '=', { decodeURIComponent })),
+    #|);
+    #|assert.deepEqual(
+    #|  Object.assign({}, mbtQs.parse('q=a+b%ZZ', '&', '=', { decodeURIComponent })),
+    #|  Object.assign({}, nodeQs.parse('q=a+b%ZZ', '&', '=', { decodeURIComponent })),
+    #|);
+    #|assert.equal(
+    #|  mbtQs.stringify({ x: 42n }, '&', '=', { encodeURIComponent }),
+    #|  nodeQs.stringify({ x: 42n }, '&', '=', { encodeURIComponent }),
+    #|);
+    #|assert.equal(mbtQs.stringify({ x: 42n }), nodeQs.stringify({ x: 42n }));
+    #|
     #|// 3. Differential path.posix
-    #|for (const p of ['/foo/bar//baz/asdf/quux/..', 'foo/bar/../baz/', '', '/', '/a/b/c.tar.gz', '.hidden', '..']) {
+    #|for (const p of ['/foo/bar//baz/asdf/quux/..', 'foo/bar/../baz/', '', '/', '/a/b/c.tar.gz', '.hidden', '..', '/..']) {
     #|  assert.equal(mbtPath.posix.normalize(p), nodePath.posix.normalize(p));
     #|  assert.equal(mbtPath.posix.isAbsolute(p), nodePath.posix.isAbsolute(p));
     #|  assert.equal(mbtPath.posix.dirname(p), nodePath.posix.dirname(p));
     #|  assert.equal(mbtPath.posix.basename(p), nodePath.posix.basename(p));
     #|  assert.equal(mbtPath.posix.extname(p), nodePath.posix.extname(p));
+    #|  assert.deepEqual(mbtPath.posix.parse(p), nodePath.posix.parse(p));
+    #|  assert.equal(mbtPath.posix.format(mbtPath.posix.parse(p)), nodePath.posix.format(nodePath.posix.parse(p)));
     #|}
     #|assert.equal(mbtPath.posix.basename('/foo/bar/baz.html', '.html'), nodePath.posix.basename('/foo/bar/baz.html', '.html'));
     #|assert.equal(mbtPath.posix.join('/foo', 'bar', 'baz/asdf', 'quux', '..'), nodePath.posix.join('/foo', 'bar', 'baz/asdf', 'quux', '..'));
     #|assert.equal(mbtPath.posix.resolve('/foo/bar', './baz'), nodePath.posix.resolve('/foo/bar', './baz'));
     #|assert.equal(mbtPath.posix.relative('/data/orandea/test/aaa', '/data/orandea/impl/bbb'), nodePath.posix.relative('/data/orandea/test/aaa', '/data/orandea/impl/bbb'));
-    #|console.log('DIFFERENTIAL VERIFICATION PASSED: 3/3 MoonBit modules match Node.js builtins');
+    #|assert.equal(mbtPath.posix.matchesGlob('/foo/bar/baz.js', '/foo/**/*.js'), nodePath.posix.matchesGlob('/foo/bar/baz.js', '/foo/**/*.js'));
+    #|assert.equal(mbtPath.posix.matchesGlob('/foo/bar/baz.ts', '/foo/**/*.js'), nodePath.posix.matchesGlob('/foo/bar/baz.ts', '/foo/**/*.js'));
+    #|
+    #|// 4. Differential path.win32 (real win32 implementation, not posix alias)
+    #|assert.notEqual(mbtPath.win32, mbtPath.posix);
+    #|assert.equal(mbtPath.win32.sep, '\\');
+    #|assert.equal(mbtPath.win32.delimiter, ';');
+    #|for (const p of ['C:\\temp\\\\foo\\bar\\..\\', 'C:////temp\\\\/\\/\\/foo/bar', '\\\\server\\share\\dir\\file.txt', 'C:foo\\bar', '', '\\', 'foo\\bar.tar.gz']) {
+    #|  assert.equal(mbtPath.win32.normalize(p), nodePath.win32.normalize(p));
+    #|  assert.equal(mbtPath.win32.isAbsolute(p), nodePath.win32.isAbsolute(p));
+    #|  assert.equal(mbtPath.win32.dirname(p), nodePath.win32.dirname(p));
+    #|  assert.equal(mbtPath.win32.basename(p), nodePath.win32.basename(p));
+    #|  assert.equal(mbtPath.win32.extname(p), nodePath.win32.extname(p));
+    #|  assert.deepEqual(mbtPath.win32.parse(p), nodePath.win32.parse(p));
+    #|  assert.equal(mbtPath.win32.format(mbtPath.win32.parse(p)), nodePath.win32.format(nodePath.win32.parse(p)));
+    #|  assert.equal(mbtPath.win32.toNamespacedPath(p), nodePath.win32.toNamespacedPath(p));
+    #|}
+    #|assert.equal(mbtPath.win32.join('C:\\foo', 'bar', 'baz\\..'), nodePath.win32.join('C:\\foo', 'bar', 'baz\\..'));
+    #|assert.equal(mbtPath.win32.resolve('C:\\foo\\bar', '..\\baz'), nodePath.win32.resolve('C:\\foo\\bar', '..\\baz'));
+    #|assert.equal(mbtPath.win32.relative('C:\\orandea\\test\\aaa', 'C:\\orandea\\impl\\bbb'), nodePath.win32.relative('C:\\orandea\\test\\aaa', 'C:\\orandea\\impl\\bbb'));
+    #|assert.equal(mbtPath.win32.matchesGlob('C:\\foo\\bar.js', 'c:\\foo\\*.js'), nodePath.win32.matchesGlob('C:\\foo\\bar.js', 'c:\\foo\\*.js'));
+    #|
+    #|// 5. ERR_INVALID_ARG_TYPE parity
+    #|for (const api of [mbtPath.posix, mbtPath.win32]) {
+    #|  assert.throws(() => api.normalize(123), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
+    #|  assert.throws(() => api.format(null), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
+    #|  assert.throws(() => api.matchesGlob('/a', 42), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
+    #|}
+    #|console.log('DIFFERENTIAL VERIFICATION PASSED: 3/3 MoonBit modules (bootstrap-isolated, posix+win32+glob) match Node.js builtins');
   s
 }
 
