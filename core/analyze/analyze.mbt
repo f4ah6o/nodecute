@@ -1,14 +1,87 @@
 ///|
 /// Pure MoonBit application analyzer that inspects virtual project files
 /// (JS/TS/MJS/CJS sources, `package.json`, and `.node` native addon metadata)
-/// and synthesizes a minimal, resolver-verified `cute.toml` profile and
-/// machine-readable analysis report.
+/// and synthesizes a conservative, resolver-verified `cute.toml` profile and
+/// machine-readable analysis report. Zero host I/O (native & js parity).
+#derive(Eq, Debug)
+pub(all) enum ReadStatus {
+  Complete
+  Truncated(Int64, Int)
+  ReadError(String)
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) enum IncompleteKind {
+  TruncatedFile
+  ReadFailed
+  DepthLimitExceeded
+  WalkError
+  EmptyDirectory
+  UnparsedAddon
+  DynamicDlopen
+  DynamicRequireCall
+}
+
+///|
+pub fn IncompleteKind::label(self : IncompleteKind) -> String {
+  match self {
+    TruncatedFile => "TruncatedFile"
+    ReadFailed => "ReadFailed"
+    DepthLimitExceeded => "DepthLimitExceeded"
+    WalkError => "WalkError"
+    EmptyDirectory => "EmptyDirectory"
+    UnparsedAddon => "UnparsedAddon"
+    DynamicDlopen => "DynamicDlopen"
+    DynamicRequireCall => "DynamicRequireCall"
+  }
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct IncompleteInput {
+  path : String
+  kind : IncompleteKind
+  detail : String
+}
+
+///|
 #derive(Eq, Debug)
 pub(all) struct VirtualFile {
   path : String
   source : String
   is_native_addon : Bool
   addon_undefined_symbols : Array[String]
+  read_status : ReadStatus
+  addon_hint : AddonHintResult?
+}
+
+///|
+pub fn VirtualFile::complete(path : String, source : String) -> VirtualFile {
+  {
+    path,
+    source,
+    is_native_addon: false,
+    addon_undefined_symbols: [],
+    read_status: Complete,
+    addon_hint: None,
+  }
+}
+
+///|
+pub fn VirtualFile::addon(
+  path : String,
+  hint : AddonHintResult,
+  read_status : ReadStatus,
+) -> VirtualFile {
+  {
+    path,
+    source: "",
+    is_native_addon: true,
+    addon_undefined_symbols: hint.symbols,
+    read_status,
+    addon_hint: Some(hint),
+  }
 }
 
 ///|
@@ -19,6 +92,8 @@ pub(all) struct AnalyzeReport {
   target_arch : String
   build_mode : String
   files_scanned : Int
+  is_complete : Bool
+  incomplete_inputs : Array[IncompleteInput]
   detected_builtins : Array[String]
   included_capabilities : Array[String]
   excluded_capabilities : Array[String]
@@ -124,7 +199,12 @@ fn extract_package_json_hints(
   source : String,
   warnings : Array[String],
 ) -> String? {
-  let parsed : Json = @json.parse(source) catch { _ => return None }
+  let parsed : Json = @json.parse(source) catch {
+    _ => {
+      push_unique_str(warnings, "failed to parse package.json as valid JSON")
+      return None
+    }
+  }
   let obj = match parsed {
     Object(m) => m
     _ => return None
@@ -219,7 +299,17 @@ fn render_cute_toml(
 
 ///|
 /// Analyze a virtual file set representing an unmodified Node.js / Electron app
-/// and synthesize a minimal, resolver-verified `cute.toml` profile and report.
+/// and synthesize a conservative, resolver-verified `cute.toml` profile and report.
+///
+/// Safety invariants:
+///   - Any truncated/unreadable file, depth-limit hit, walk error, or empty directory
+///     sets `is_complete = false`, `confidence = "low"`, `exclude_caps = []`, and
+///     `export_policy = "full"` so incomplete scans never silently drop required
+///     capabilities (e.g. `zstd`).
+///   - Unread, unrecognized, empty, or overlong `.node` addons and `process.dlopen`
+///     calls are never asserted as N-API compatible (`export_policy = "full"`).
+///   - Self-verification errors from `plan_from_toml` return `Err(...)` instead of
+///     continuing with only a warning.
 pub fn analyze_project(
   reg : @capability.Registry,
   files : Array[VirtualFile],
@@ -227,16 +317,56 @@ pub fn analyze_project(
   target_os : String,
   target_arch : String,
   build_mode : String,
-) -> AnalyzeReport {
+  incomplete_inputs? : Array[IncompleteInput] = [],
+) -> Result[AnalyzeReport, String] {
   let detected_builtins : Array[String] = []
   let direct_caps : Array[String] = []
   let dynamic_requires : Array[DynamicRequire] = []
   let native_addons : Array[String] = []
   let non_napi_symbols : Array[String] = []
   let warnings : Array[String] = []
+  let all_incomplete : Array[IncompleteInput] = []
+  for item in incomplete_inputs {
+    all_incomplete.push(item)
+  }
+
   let mut uses_dlopen = false
   let mut references_node_addon = false
+  let mut addon_requires_full = false
+  let mut addon_unparsed = false
+  let mut has_scan_incompleteness = false
   let mut pkg_name_hint : String? = None
+
+  for item in incomplete_inputs {
+    match item.kind {
+      TruncatedFile | ReadFailed | DepthLimitExceeded | WalkError
+      | EmptyDirectory => {
+        has_scan_incompleteness = true
+        push_unique_str(
+          warnings,
+          "incomplete input [" +
+          item.kind.label() +
+          "] " +
+          item.path +
+          ": " +
+          item.detail,
+        )
+      }
+      UnparsedAddon => {
+        addon_unparsed = true
+        addon_requires_full = true
+        push_unique_str(
+          warnings,
+          "unparsed addon " + item.path + ": " + item.detail,
+        )
+      }
+      DynamicDlopen => {
+        uses_dlopen = true
+        addon_requires_full = true
+      }
+      DynamicRequireCall => ()
+    }
+  }
 
   // Sort files by path for deterministic output regardless of host readdir order.
   let sorted_files : Array[VirtualFile] = []
@@ -245,12 +375,117 @@ pub fn analyze_project(
   }
   sorted_files.sort_by(fn(a, b) { a.path.lexical_compare(b.path) })
 
+  if sorted_files.is_empty() && !has_scan_incompleteness {
+    has_scan_incompleteness = true
+    let item : IncompleteInput = {
+      path: ".",
+      kind: EmptyDirectory,
+      detail: "no analyzable files found in target directory",
+    }
+    all_incomplete.push(item)
+    push_unique_str(
+      warnings,
+      "incomplete input [EmptyDirectory] .: no analyzable files found in target directory",
+    )
+  }
+
   for f in sorted_files {
+    match f.read_status {
+      Complete => ()
+      Truncated(orig_bytes, read_bytes) => {
+        has_scan_incompleteness = true
+        let detail = "file size " +
+          orig_bytes.to_string() +
+          " bytes exceeded read cap; only " +
+          read_bytes.to_string() +
+          " bytes scanned"
+        all_incomplete.push({ path: f.path, kind: TruncatedFile, detail })
+        push_unique_str(
+          warnings,
+          "incomplete input [TruncatedFile] " + f.path + ": " + detail,
+        )
+      }
+      ReadError(msg) => {
+        has_scan_incompleteness = true
+        all_incomplete.push({ path: f.path, kind: ReadFailed, detail: msg })
+        push_unique_str(
+          warnings,
+          "incomplete input [ReadFailed] " + f.path + ": " + msg,
+        )
+        continue
+      }
+    }
+
     if f.is_native_addon || f.path.has_suffix(".node") {
       push_unique_str(native_addons, f.path)
       for sym in f.addon_undefined_symbols {
         if is_non_napi_symbol(sym) {
           push_unique_str(non_napi_symbols, sym)
+          addon_requires_full = true
+        }
+      }
+      if f.read_status != Complete {
+        addon_unparsed = true
+        addon_requires_full = true
+        all_incomplete.push({
+          path: f.path,
+          kind: UnparsedAddon,
+          detail: "native addon was not read completely",
+        })
+      } else {
+        match f.addon_hint {
+          Some(hint) => {
+            if hint.conservative_full_required {
+              addon_requires_full = true
+              if hint.format == Unknown ||
+                hint.is_empty ||
+                hint.had_overlong_token ||
+                hint.symbols.is_empty() ||
+                !hint.saw_napi_hint {
+                addon_unparsed = true
+                all_incomplete.push({
+                  path: f.path,
+                  kind: UnparsedAddon,
+                  detail: hint.reason,
+                })
+              }
+              push_unique_str(
+                warnings,
+                "native addon " +
+                f.path +
+                " requires conservative export_policy=\"full\": " +
+                hint.reason,
+              )
+            } else {
+              push_unique_str(
+                warnings,
+                "native addon " +
+                f.path +
+                " matched N-API byte-scan hints only (heuristic; verify full dynamic symbols before shipping)",
+              )
+            }
+          }
+          None => {
+            addon_unparsed = true
+            addon_requires_full = true
+            let detail = if f.addon_undefined_symbols.is_empty() {
+              "native addon has empty symbol list and no format/hint metadata"
+            } else {
+              "native addon lacks AddonHintResult format verification"
+            }
+            all_incomplete.push({
+              path: f.path,
+              kind: UnparsedAddon,
+              detail,
+            })
+            push_unique_str(
+              warnings,
+              "native addon " +
+              f.path +
+              " requires conservative export_policy=\"full\": " +
+              detail,
+            )
+          }
         }
       }
       continue
@@ -275,6 +510,7 @@ pub fn analyze_project(
       }
       if scan.uses_dlopen {
         uses_dlopen = true
+        addon_requires_full = true
       }
       if scan.references_node_addon {
         references_node_addon = true
@@ -294,11 +530,19 @@ pub fn analyze_project(
   // Compute transitive dependency closure over core/graph.
   let g = @graph.DepGraph::from_registry(reg)
   let roots : Array[String] = []
-  for m in reg.mandatory_ids() {
-    push_unique_str(roots, m)
-  }
-  for cap in direct_caps {
-    push_unique_str(roots, cap)
+  if has_scan_incompleteness {
+    // Conservative fallback: when any input is truncated, unreadable, depth-capped,
+    // or missing, retain every capability rather than risking silent exclusion.
+    for cap in reg.capabilities {
+      push_unique_str(roots, cap.id)
+    }
+  } else {
+    for m in reg.mandatory_ids() {
+      push_unique_str(roots, m)
+    }
+    for cap in direct_caps {
+      push_unique_str(roots, cap)
+    }
   }
   let required_closure = g.transitive_closure(roots)
 
@@ -317,16 +561,18 @@ pub fn analyze_project(
   }
 
   let exclude_caps : Array[String] = []
-  for cap in reg.capabilities {
-    if cap.mandatory || required_closure.contains(cap.id) {
-      continue
-    }
-    match cap.removal {
-      MandatoryBootstrap | Unverified => continue
-      UpstreamFull(flag) | UpstreamNativeOnly(flag) | PatchFull(flag, _) =>
-        if !blocked_flags.contains(flag) {
-          exclude_caps.push(cap.id)
-        }
+  if !has_scan_incompleteness {
+    for cap in reg.capabilities {
+      if cap.mandatory || required_closure.contains(cap.id) {
+        continue
+      }
+      match cap.removal {
+        MandatoryBootstrap | Unverified => continue
+        UpstreamFull(flag) | UpstreamNativeOnly(flag) | PatchFull(flag, _) =>
+          if !blocked_flags.contains(flag) {
+            exclude_caps.push(cap.id)
+          }
+      }
     }
   }
 
@@ -336,31 +582,50 @@ pub fn analyze_project(
   native_addons.sort_by(fn(a, b) { a.lexical_compare(b) })
   non_napi_symbols.sort_by(fn(a, b) { a.lexical_compare(b) })
 
-  // Determine export_policy from native addon & dlopen analysis.
-  let has_addons = !native_addons.is_empty() ||
-    references_node_addon ||
-    uses_dlopen
-  let export_policy = if !has_addons {
-    "none"
-  } else if !non_napi_symbols.is_empty() {
+  if uses_dlopen {
+    all_incomplete.push({
+      path: ".",
+      kind: DynamicDlopen,
+      detail: "process.dlopen detected; runtime native addon ABI cannot be proven statically",
+    })
+    push_unique_str(
+      warnings,
+      "process.dlopen detected; falling back to export_policy = \"full\" (never assume N-API compatibility)",
+    )
+  }
+
+  if !non_napi_symbols.is_empty() {
     push_unique_str(
       warnings,
       "native addon(s) reference non-N-API symbols (" +
       non_napi_symbols.join(", ") +
       "); falling back to export_policy = \"full\"",
     )
+  }
+
+  // Determine export_policy conservatively.
+  let has_addons = !native_addons.is_empty() ||
+    references_node_addon ||
+    uses_dlopen
+  let export_policy = if has_scan_incompleteness ||
+    addon_requires_full ||
+    uses_dlopen ||
+    !non_napi_symbols.is_empty() {
     "full"
+  } else if !has_addons {
+    "none"
   } else {
-    if uses_dlopen && native_addons.is_empty() {
-      push_unique_str(
-        warnings,
-        "process.dlopen detected without static .node binaries to inspect; defaulting to export_policy = \"napi-only\"",
-      )
-    }
     "napi-only"
   }
 
   if !dynamic_requires.is_empty() {
+    for dr in dynamic_requires {
+      all_incomplete.push({
+        path: dr.file,
+        kind: DynamicRequireCall,
+        detail: dr.kind + "(" + dr.snippet + ")",
+      })
+    }
     push_unique_str(
       warnings,
       "detected " +
@@ -369,11 +634,13 @@ pub fn analyze_project(
     )
   }
 
-  let confidence = if dynamic_requires.is_empty() &&
-    !(uses_dlopen && native_addons.is_empty()) {
-    "high"
-  } else {
+  let is_complete = !has_scan_incompleteness
+  let confidence = if has_scan_incompleteness || addon_unparsed || uses_dlopen {
+    "low"
+  } else if !dynamic_requires.is_empty() || !native_addons.is_empty() {
     "medium"
+  } else {
+    "high"
   }
 
   // Pick all verified MoonBit replacements whose owning capability is included.
@@ -415,19 +682,21 @@ pub fn analyze_project(
     gc_sections,
   )
 
-  // Self-verify generated TOML against core/plan (fail-loud invariant in warnings if ever inconsistent).
+  // Fail loudly on self-verification errors instead of emitting a warning and continuing.
   match @plan.plan_from_toml(reg, generated_toml, profile_name) {
     Ok(_) => ()
     Err(err) =>
-      push_unique_str(warnings, "internal plan verification error: " + err)
+      return Err("internal plan verification error: " + err)
   }
 
-  {
+  Ok({
     profile_name,
     target_os,
     target_arch,
     build_mode,
     files_scanned: sorted_files.length(),
+    is_complete,
+    incomplete_inputs: all_incomplete,
     detected_builtins,
     included_capabilities: required_closure,
     excluded_capabilities: exclude_caps,
@@ -441,7 +710,7 @@ pub fn analyze_project(
     confidence,
     warnings,
     generated_toml,
-  }
+  })
 }
 
 ///|
@@ -469,11 +738,22 @@ pub fn AnalyzeReport::to_json_string(self : AnalyzeReport) -> String {
     }
     dyn_arr.push(Json::object(o))
   }
+  let inc_arr : Array[Json] = []
+  for item in self.incomplete_inputs {
+    let o : Map[String, Json] = {
+      "path": Json::string(item.path),
+      "kind": Json::string(item.kind.label()),
+      "detail": Json::string(item.detail),
+    }
+    inc_arr.push(Json::object(o))
+  }
   let obj : Map[String, Json] = {
     "profile_name": Json::string(self.profile_name),
     "target": Json::string(self.target_os + "-" + self.target_arch),
     "build_mode": Json::string(self.build_mode),
     "files_scanned": Json::number(self.files_scanned.to_double()),
+    "is_complete": Json::boolean(self.is_complete),
+    "incomplete_inputs": Json::array(inc_arr),
     "detected_builtins": json_str_list(self.detected_builtins),
     "included_capabilities": json_str_list(self.included_capabilities),
     "excluded_capabilities": json_str_list(self.excluded_capabilities),

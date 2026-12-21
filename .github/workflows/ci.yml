@@ -71,6 +71,43 @@ jobs:
           "$CUTE_BIN" verify-plan "$(cat /tmp/cute-analyze-smoke-plan.json)"
           "$CUTE_BIN" analyze --app-dir /tmp/cute-analyze-smoke --profile-name custom-smoke --json | grep -q '"export_policy": "none"'
           rm -rf /tmp/cute-analyze-smoke /tmp/cute-analyze-smoke.toml /tmp/cute-analyze-smoke-plan.json
+          # Regression test #16: 8 MiB truncation + zstdCompress, depth > 32, empty dir, corrupt .node
+          node - "$CUTE_BIN" << 'NODE_EOF'
+          const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), cp = require('node:child_process'), assert = require('node:assert/strict');
+          const cute = path.resolve(process.argv[2]);
+          const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cute-16-ci-'));
+          try {
+            const tdir = path.join(tmp, 'trunc'); fs.mkdirSync(tdir);
+            const fd = fs.openSync(path.join(tdir, 'app.js'), 'w');
+            fs.writeSync(fd, ' '.repeat(8388608));
+            fs.writeSync(fd, "require('node:zlib').zstdCompress(Buffer.from('x'),()=>{});");
+            fs.closeSync(fd);
+            const rt = cp.spawnSync(cute, ['analyze', tdir], { encoding: 'utf8' });
+            assert.notEqual(rt.status, 0); assert.equal(rt.stdout, ''); assert.match(rt.stderr, /TruncatedFile/);
+            const rj = cp.spawnSync(cute, ['analyze', tdir, '--json'], { encoding: 'utf8' });
+            assert.notEqual(rj.status, 0);
+            const rep = JSON.parse(rj.stdout);
+            assert.equal(rep.is_complete, false); assert.equal(rep.confidence, 'low');
+            assert.deepEqual(rep.excluded_capabilities, []); assert.ok(rep.included_capabilities.includes('zstd'));
+            assert.equal(rep.export_policy, 'full');
+            const ddir = path.join(tmp, 'deep'); let cur = ddir;
+            for (let i = 0; i < 34; i++) cur = path.join(cur, 'd' + i);
+            fs.mkdirSync(cur, { recursive: true });
+            fs.writeFileSync(path.join(ddir, 'index.js'), 'console.log(1);');
+            const rd = cp.spawnSync(cute, ['analyze', ddir, '--json'], { encoding: 'utf8' });
+            assert.notEqual(rd.status, 0); assert.equal(JSON.parse(rd.stdout).confidence, 'low');
+            const edir = path.join(tmp, 'empty'); fs.mkdirSync(edir);
+            const re = cp.spawnSync(cute, ['analyze', edir, '--json'], { encoding: 'utf8' });
+            assert.notEqual(re.status, 0); assert.equal(JSON.parse(re.stdout).confidence, 'low');
+            const adir = path.join(tmp, 'addon'); fs.mkdirSync(adir);
+            fs.writeFileSync(path.join(adir, 'bad.node'), Buffer.from('corrupt-napi_create_int32'));
+            const ra = cp.spawnSync(cute, ['analyze', adir, '--json'], { encoding: 'utf8' });
+            assert.equal(ra.status, 0); const ar = JSON.parse(ra.stdout);
+            assert.equal(ar.export_policy, 'full'); assert.equal(ar.confidence, 'low');
+          } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+          }
+          NODE_EOF
           node --check scripts/verify_runtime_plan.cjs
           node --check scripts/generate_sdk_manifest.cjs
           node --check scripts/verify_runtime_plan_regressions.cjs

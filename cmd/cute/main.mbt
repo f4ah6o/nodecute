@@ -11,11 +11,61 @@ extern "c" fn c_is_dir_utf8(path : Bytes) -> Int = "nodecute_is_dir_utf8"
 
 ///|
 #borrow(root)
-extern "c" fn c_walk_dir_utf8(root : Bytes) -> Bytes = "nodecute_walk_dir_utf8"
+extern "c" fn c_walk_dir_report_utf8(root : Bytes) -> Bytes = "nodecute_walk_dir_report_utf8"
 
 ///|
 #borrow(path)
-extern "c" fn c_read_file_bytes(path : Bytes) -> Bytes = "nodecute_read_file_bytes"
+extern "c" fn c_read_file_report_bytes(path : Bytes) -> Bytes = "nodecute_read_file_report_bytes"
+
+///|
+fn read_u64_le(raw : Bytes, offset : Int) -> Int64 {
+  let mut val = 0L
+  let mut i = 0
+  while i < 8 {
+    val = val | (raw[offset + i].to_int64() << (i * 8))
+    i += 1
+  }
+  val
+}
+
+///|
+fn slice_bytes(raw : Bytes, start : Int) -> Bytes {
+  let n = raw.length() - start
+  if n <= 0 {
+    return Bytes::make(0, b'\x00')
+  }
+  let out : FixedArray[Byte] = FixedArray::make(n, b'\x00')
+  let mut i = 0
+  while i < n {
+    out[i] = raw[start + i]
+    i += 1
+  }
+  Bytes::from_array(out)
+}
+
+///|
+fn decode_read_report(raw : Bytes) -> (@analyze.ReadStatus, Bytes) {
+  if raw.length() < 9 {
+    return (
+      ReadError("corrupt read status header from host stub"),
+      Bytes::make(0, b'\x00'),
+    )
+  }
+  let code = raw[0].to_int()
+  let orig_size = read_u64_le(raw, 1)
+  let payload = slice_bytes(raw, 9)
+  let status : @analyze.ReadStatus = match code {
+    0 => Complete
+    1 => Truncated(orig_size, payload.length())
+    2 => ReadError("fopen_failed")
+    3 => ReadError("fstat_failed")
+    4 => ReadError("short_read")
+    5 => ReadError("oom")
+    6 => ReadError("not_regular_file")
+    other => ReadError("unknown_read_status_" + other.to_string())
+  }
+  (status, payload)
+}
 
 ///|
 fn decode_utf8_lossy(raw : Bytes) -> String {
@@ -102,7 +152,7 @@ fn print_usage() -> Unit {
   println("  cute plan-toml <toml-text>       Parse cute.toml text and emit JSON Build Plan")
   println("  cute verify-plan <plan-json>     Strictly validate a BuildPlan JSON lockfile")
   println("  cute emit-exports <elf|macho> <policy>  Emit linker export list (none | napi-only)")
-  println("  cute analyze <app-dir> [--profile-name <name>] [--json]  Analyze app and emit minimal cute.toml")
+  println("  cute analyze <app-dir> [--profile-name <name>] [--json] [--allow-incomplete]  Analyze app and emit conservative cute.toml")
   println("")
   println("Built-in profiles: upstream-full, upstream-minimal, cute-minimal, cute-p1-minimal, cute-p1-libnode, cute-desktop, cute-emoon, cute-emoon-dsh, cute-moonbit-minimal, cute-moonbit-libnode, cute-cli")
 }
@@ -252,6 +302,7 @@ fn cmd_analyze(args : Array[String]) -> Unit {
   let mut app_dir = ""
   let mut profile_name = ""
   let mut emit_json = false
+  let mut allow_incomplete = false
   let mut i = 2
   while i < args.length() {
     let arg = args[i]
@@ -270,6 +321,9 @@ fn cmd_analyze(args : Array[String]) -> Unit {
     } else if arg == "--json" {
       emit_json = true
       i += 1
+    } else if arg == "--allow-incomplete" {
+      allow_incomplete = true
+      i += 1
     } else if arg.has_prefix("-") {
       fail_exit("Error: unknown option '" + arg + "' for 'analyze'")
     } else if app_dir.length() == 0 {
@@ -280,48 +334,109 @@ fn cmd_analyze(args : Array[String]) -> Unit {
     }
   }
   if app_dir.length() == 0 {
-    fail_exit("Usage: cute analyze <app-dir> [--profile-name <name>] [--json]")
+    fail_exit("Usage: cute analyze <app-dir> [--profile-name <name>] [--json] [--allow-incomplete]")
   }
   if c_is_dir_utf8(@utf8.encode(app_dir)) == 0 {
     fail_exit("Error: directory not found: '" + app_dir + "'")
   }
 
-  let listing = decode_utf8_lossy(c_walk_dir_utf8(@utf8.encode(app_dir)))
+  let listing = decode_utf8_lossy(c_walk_dir_report_utf8(@utf8.encode(app_dir)))
   let vfiles : Array[@analyze.VirtualFile] = []
+  let incomplete_inputs : Array[@analyze.IncompleteInput] = []
   for part in listing.split("\n") {
-    let rel = part.to_owned()
-    if rel.length() == 0 {
+    let line = part.to_owned()
+    if line.length() == 0 {
       continue
     }
-    let full_path = app_dir + "/" + rel
-    let raw = c_read_file_bytes(@utf8.encode(full_path))
-    if rel.has_suffix(".node") {
-      let syms = @analyze.scan_addon_symbol_hints(raw)
-      vfiles.push({
-        path: rel,
-        source: "",
-        is_native_addon: true,
-        addon_undefined_symbols: syms,
+    let cols : Array[String] = []
+    for c in line.split("\t") {
+      cols.push(c.to_owned())
+    }
+    if cols.length() < 2 {
+      incomplete_inputs.push({
+        path: ".",
+        kind: WalkError,
+        detail: "malformed walk entry: " + line,
       })
-    } else {
-      vfiles.push({
-        path: rel,
-        source: decode_utf8_lossy(raw),
-        is_native_addon: false,
-        addon_undefined_symbols: [],
-      })
+      continue
+    }
+    let tag = cols[0]
+    let rel = cols[1]
+    let detail = if cols.length() >= 3 { cols[2] } else { tag }
+    match tag {
+      "D" =>
+        incomplete_inputs.push({
+          path: rel,
+          kind: DepthLimitExceeded,
+          detail,
+        })
+      "S" | "E" =>
+        incomplete_inputs.push({
+          path: rel,
+          kind: WalkError,
+          detail,
+        })
+      "F" => {
+        let full_path = app_dir + "/" + rel
+        let (read_status, payload) = decode_read_report(
+          c_read_file_report_bytes(@utf8.encode(full_path)),
+        )
+        if rel.has_suffix(".node") {
+          let hint = @analyze.scan_addon_hints(payload)
+          vfiles.push(@analyze.VirtualFile::addon(rel, hint, read_status))
+        } else {
+          vfiles.push({
+            path: rel,
+            source: decode_utf8_lossy(payload),
+            is_native_addon: false,
+            addon_undefined_symbols: [],
+            read_status,
+            addon_hint: None,
+          })
+        }
+      }
+      _ =>
+        incomplete_inputs.push({
+          path: rel,
+          kind: WalkError,
+          detail: "unknown walk record tag '" + tag + "'",
+        })
     }
   }
 
   let reg = @capability.v26_15_0_registry()
-  let report = @analyze.analyze_project(
-    reg, vfiles, profile_name, "linux", "amd64", "libnode-static",
-  )
+  let report = match @analyze.analyze_project(
+    reg,
+    vfiles,
+    profile_name,
+    "linux",
+    "amd64",
+    "libnode-static",
+    incomplete_inputs~,
+  ) {
+    Ok(r) => r
+    Err(msg) => {
+      fail_exit("Error: " + msg)
+      return
+    }
+  }
+
   if emit_json {
+    for w in report.warnings {
+      eprintln("warning: " + w)
+    }
     println(report.to_json_string())
+    if !report.is_complete && !allow_incomplete {
+      c_exit(1)
+    }
   } else {
     for w in report.warnings {
       eprintln("warning: " + w)
+    }
+    if !report.is_complete && !allow_incomplete {
+      fail_exit(
+        "Error: incomplete analysis input detected; refusing to emit trimmed cute.toml (re-run with --allow-incomplete to inspect conservative fallback profile)",
+      )
     }
     println(report.to_toml())
   }

@@ -439,12 +439,111 @@ pub fn is_non_napi_symbol(sym : String) -> Bool {
 }
 
 ///|
-/// Pure MoonBit scanner over raw `.node` ELF/Mach-O bytes that extracts
-/// N-API, libuv (`uv_*`), V8 (`_ZN2v8*`), and Node C++ (`_ZN4node*`) symbol
-/// references without invoking external host tools (`nm`/`otool`).
-pub fn scan_addon_symbol_hints(raw : Bytes) -> Array[String] {
-  let out : Array[String] = []
+#derive(Eq, Debug)
+pub(all) enum AddonFormat {
+  Elf
+  MachO
+  Unknown
+}
+
+///|
+/// Structured heuristic result for raw `.node` binary byte scanning.
+/// Why conservative: byte-level scanning is only a hint, never a full ELF/Mach-O
+/// dynamic symbol table parser. Empty, unrecognized, truncated, overlong, or
+/// non-N-API binaries must never be asserted as N-API compatible.
+#derive(Eq, Debug)
+pub(all) struct AddonHintResult {
+  format : AddonFormat
+  symbols : Array[String]
+  saw_napi_hint : Bool
+  saw_non_napi_hint : Bool
+  had_overlong_token : Bool
+  is_empty : Bool
+  conservative_full_required : Bool
+  reason : String
+}
+
+///|
+fn u32_be(raw : Bytes, offset : Int) -> UInt {
+  (raw[offset].to_uint() << 24) |
+  (raw[offset + 1].to_uint() << 16) |
+  (raw[offset + 2].to_uint() << 8) |
+  raw[offset + 3].to_uint()
+}
+
+///|
+pub fn detect_addon_format(raw : Bytes) -> AddonFormat {
+  if raw.length() < 4 {
+    return Unknown
+  }
+  if raw[0] == b'\x7F' &&
+    raw[1] == b'E' &&
+    raw[2] == b'L' &&
+    raw[3] == b'F' {
+    return Elf
+  }
+  let magic = u32_be(raw, 0)
+  if magic == 0xFEEDFACEU ||
+    magic == 0xCEFAEDFEU ||
+    magic == 0xFEEDFACFU ||
+    magic == 0xCFFAEDFEU ||
+    magic == 0xCAFEBABEU ||
+    magic == 0xBEBAFECAU {
+    return MachO
+  }
+  Unknown
+}
+
+///|
+fn is_napi_hint_symbol(norm : String) -> Bool {
+  norm.has_prefix("napi_") ||
+  norm.has_prefix("node_api_") ||
+  norm == "node_module_register"
+}
+
+///|
+fn starts_with_relevant_addon_prefix(tok : String) -> Bool {
+  tok.has_prefix("napi_") ||
+  tok.has_prefix("_napi_") ||
+  tok.has_prefix("node_api_") ||
+  tok.has_prefix("_node_api_") ||
+  tok.has_prefix("node_module_register") ||
+  tok.has_prefix("_node_module_register") ||
+  tok.has_prefix("node_register_module_") ||
+  tok.has_prefix("_node_register_module_") ||
+  tok.has_prefix("uv_") ||
+  tok.has_prefix("_uv_") ||
+  tok.has_prefix("_ZN2v8") ||
+  tok.has_prefix("__ZN2v8") ||
+  tok.has_prefix("_ZN4node") ||
+  tok.has_prefix("__ZN4node")
+}
+
+///|
+/// Pure MoonBit byte-level heuristic scanner over raw `.node` ELF/Mach-O bytes
+/// that records binary format recognition, N-API / non-N-API hints, overlong
+/// symbol tokens (> 128 bytes), and whether conservative `export_policy = "full"`
+/// is required.
+pub fn scan_addon_hints(raw : Bytes) -> AddonHintResult {
   let n = raw.length()
+  if n == 0 {
+    return {
+      format: Unknown,
+      symbols: [],
+      saw_napi_hint: false,
+      saw_non_napi_hint: false,
+      had_overlong_token: false,
+      is_empty: true,
+      conservative_full_required: true,
+      reason: "empty .node binary (0 bytes)",
+    }
+  }
+  let format = detect_addon_format(raw)
+  let out : Array[String] = []
+  let mut saw_napi_hint = false
+  let mut saw_non_napi_hint = false
+  let mut had_overlong_token = false
+
   let mut i = 0
   while i < n {
     let b = raw[i].to_int()
@@ -464,6 +563,23 @@ pub fn scan_addon_symbol_hints(raw : Bytes) -> Array[String] {
         let norm = normalize_macho_sym(buf.to_string())
         if is_relevant_addon_symbol(norm) {
           push_unique_str(out, norm)
+          if is_napi_hint_symbol(norm) {
+            saw_napi_hint = true
+          }
+          if is_non_napi_symbol(norm) {
+            saw_non_napi_hint = true
+          }
+        }
+      } else if len > 128 {
+        let prefix_len = if len < 32 { len } else { 32 }
+        let buf = StringBuilder()
+        let mut j = start
+        while j < start + prefix_len {
+          buf.write_char(Int::unsafe_to_char(raw[j].to_int()))
+          j += 1
+        }
+        if starts_with_relevant_addon_prefix(buf.to_string()) {
+          had_overlong_token = true
         }
       }
     } else {
@@ -471,5 +587,37 @@ pub fn scan_addon_symbol_hints(raw : Bytes) -> Array[String] {
     }
   }
   out.sort_by(fn(a, b) { a.lexical_compare(b) })
-  out
+
+  let (conservative_full_required, reason) = if format == Unknown {
+    (true, "unrecognized or corrupt .node binary format (neither ELF nor Mach-O)")
+  } else if had_overlong_token {
+    (true, "encountered overlong relevant symbol token (>128 bytes) during byte scan")
+  } else if saw_non_napi_hint {
+    (true, "detected non-N-API symbol hint (uv_*/V8/Node C++)")
+  } else if out.is_empty() {
+    (true, "no recognizable N-API or native symbol hints found in .node binary")
+  } else if !saw_napi_hint {
+    (true, "no N-API symbol hint found in .node binary")
+  } else {
+    (false, "byte-scan hints indicate N-API symbols only (heuristic; not a full dynamic symbol table parse)")
+  }
+
+  {
+    format,
+    symbols: out,
+    saw_napi_hint,
+    saw_non_napi_hint,
+    had_overlong_token,
+    is_empty: false,
+    conservative_full_required,
+    reason,
+  }
+}
+
+///|
+/// Pure MoonBit scanner over raw `.node` ELF/Mach-O bytes that extracts
+/// N-API, libuv (`uv_*`), V8 (`_ZN2v8*`), and Node C++ (`_ZN4node*`) symbol
+/// hints without invoking external host tools (`nm`/`otool`).
+pub fn scan_addon_symbol_hints(raw : Bytes) -> Array[String] {
+  scan_addon_hints(raw).symbols
 }
