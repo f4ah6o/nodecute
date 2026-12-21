@@ -562,7 +562,7 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
           "inspector", "sqlite", "ffi", "amaro", "lief", "sea", "npm",
           "snapshot", "code_cache", "wasi", "brotli", "zstd",
         ],
-        replace_modules: ["path", "punycode", "querystring"],
+        replace_modules: ["path", "punycode", "querystring", "string_decoder"],
         shared: false,
         static_lib: true,
         intl_mode: "small-icu",
