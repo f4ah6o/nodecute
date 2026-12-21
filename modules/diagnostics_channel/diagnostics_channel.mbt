@@ -9,7 +9,7 @@
 ///
 /// Compiles cleanly with zero warnings on both `--target native` and `--target js`.
 
-priv struct ChannelSlot {
+pub struct ChannelSlot {
   mut sub_count : Int
   mut store_count : Int
   mut alive : Bool
