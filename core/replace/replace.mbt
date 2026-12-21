@@ -52,6 +52,19 @@ pub fn v26_15_0_replacements() -> ReplaceRegistry {
     upstream_tag: "v26.15.0",
     modules: [
       {
+        id: "diagnostics_channel",
+        upstream_lib_path: "lib/diagnostics_channel.js",
+        moonbit_package: "modules/diagnostics_channel",
+        artifact_path: "dist/modules/diagnostics_channel.js",
+        capability: "core",
+        summary: "Named diagnostics pub/sub channels, TracingChannel, and BoundedChannel with O(1) zero-subscriber fast path",
+        exports: [
+          "channel", "hasSubscribers", "subscribe", "unsubscribe",
+          "tracingChannel", "boundedChannel", "Channel", "TracingChannel",
+          "BoundedChannel",
+        ],
+      },
+      {
         id: "path",
         upstream_lib_path: "lib/path.js",
         moonbit_package: "modules/path",

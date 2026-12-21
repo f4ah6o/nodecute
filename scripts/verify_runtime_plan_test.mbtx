@@ -113,7 +113,7 @@ fn main {
   run_or_die(
     "node -e \"const fs=require('node:fs'),a=require('node:assert/strict');" +
     "const r=JSON.parse(fs.readFileSync('" + tmp_dir + "/report.json','utf8'));" +
-    "a.equal(r.counts.FAIL,0); a.equal(r.differential.sections_verified,5); a.ok(r.differential.cases_verified>0);" +
+    "a.equal(r.counts.FAIL,0); a.equal(r.differential.sections_verified,6); a.ok(r.differential.cases_verified>0);" +
     "const ev=JSON.parse(fs.readFileSync('" + tmp_dir + "/evidence.json','utf8'));" +
     "a.equal(ev.schemaVersion,1); a.equal(ev.repository,'f4ah6o/nodecute'); a.equal(ev.measured,true); a.ok(['x64','arm64'].includes(ev.arch));" +
     "const linkChk=ev.checks.find(c=>c.id==='nodecute.libnode.link');" +
