@@ -34,6 +34,7 @@ pub(all) struct BuildPlan {
   moonbit_replacements : Array[ModuleReplacement]
   included_capabilities : Array[String]
   excluded_capabilities : Array[String]
+  implicitly_excluded_capabilities : Array[String]
   strip_binary : Bool
 }
 
@@ -41,6 +42,173 @@ pub(all) struct BuildPlan {
 fn push_unique(arr : Array[String], val : String) -> Unit {
   if !arr.contains(val) {
     arr.push(val)
+  }
+}
+
+///|
+fn matches_js2c_exclude(path : String, excludes : Array[String]) -> Bool {
+  for ex in excludes {
+    if ex.has_suffix("/") {
+      if path.has_prefix(ex) {
+        return true
+      }
+    } else if path == ex {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Automatically verify internal consistency between `included_capabilities`,
+/// `excluded_capabilities`, `configure_flags`, `js2c_excludes`, and `moonbit_replacements`.
+/// Catches silent drift where a capability claims to be included even though its
+/// configure flag or builtin JS module is actually disabled/excluded.
+pub fn BuildPlan::verify_consistency(
+  self : BuildPlan,
+  reg : @capability.Registry,
+) -> Result[Unit, Array[String]] {
+  let errors : Array[String] = []
+
+  // 1. Disjointness and full partition over registry capabilities.
+  for cap_id in self.included_capabilities {
+    if self.excluded_capabilities.contains(cap_id) {
+      errors.push(
+        "capability '" + cap_id + "' appears in both included and excluded lists",
+      )
+    }
+  }
+  for cap_id in reg.all_ids() {
+    let in_inc = self.included_capabilities.contains(cap_id)
+    let in_exc = self.excluded_capabilities.contains(cap_id)
+    if !in_inc && !in_exc {
+      errors.push(
+        "capability '" + cap_id + "' is neither included nor excluded",
+      )
+    }
+  }
+
+  // 2. Every included capability must have:
+  //    - all Required/Bootstrap dependencies included
+  //    - its removal configure flag absent from configure_flags
+  //    - none of its js_modules stripped by js2c_excludes
+  for cap_id in self.included_capabilities {
+    match reg.find(cap_id) {
+      None => errors.push("unknown capability in included_capabilities: " + cap_id)
+      Some(cap) => {
+        for dep in cap.deps {
+          match dep.kind {
+            Required | Bootstrap =>
+              if !self.included_capabilities.contains(dep.target) {
+                errors.push(
+                  "included capability '" +
+                  cap_id +
+                  "' depends on excluded capability '" +
+                  dep.target +
+                  "'",
+                )
+              }
+            Conditional | Platform | Dynamic => ()
+          }
+        }
+        match cap.removal.configure_flag() {
+          Some(flag) =>
+            if self.configure_flags.contains(flag) {
+              errors.push(
+                "included capability '" +
+                cap_id +
+                "' conflicts with configure flag '" +
+                flag +
+                "'",
+              )
+            }
+          None => ()
+        }
+        for mod_name in cap.js_modules {
+          let lib_path = "lib/" + mod_name + ".js"
+          if matches_js2c_exclude(lib_path, self.js2c_excludes) {
+            errors.push(
+              "included capability '" +
+              cap_id +
+              "' has builtin module '" +
+              lib_path +
+              "' excluded by js2c_excludes",
+            )
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Intl flag consistency.
+  let has_without_intl = self.configure_flags.contains("--without-intl")
+  let mut has_with_intl = false
+  for f in self.configure_flags {
+    if f.has_prefix("--with-intl=") {
+      has_with_intl = true
+    }
+  }
+  if has_without_intl && has_with_intl {
+    errors.push("configure_flags contains both --without-intl and --with-intl=*")
+  }
+  if self.excluded_capabilities.contains("intl") && has_with_intl {
+    errors.push("excluded capability 'intl' conflicts with --with-intl=*")
+  }
+  if self.included_capabilities.contains("intl") && has_without_intl {
+    errors.push("included capability 'intl' conflicts with --without-intl")
+  }
+
+  // 4. Build mode vs link flags consistency.
+  let has_shared = self.configure_flags.contains("--shared")
+  let has_static = self.configure_flags.contains("--enable-static")
+  match self.build_mode {
+    "libnode" =>
+      if !has_shared || has_static {
+        errors.push("build_mode 'libnode' requires --shared and forbids --enable-static")
+      }
+    "libnode-static" =>
+      if !has_static || has_shared {
+        errors.push("build_mode 'libnode-static' requires --enable-static and forbids --shared")
+      }
+    "executable" =>
+      if has_shared || has_static {
+        errors.push("build_mode 'executable' forbids --shared and --enable-static")
+      }
+    other => errors.push("unknown build_mode: " + other)
+  }
+
+  // 5. MoonBit replacements must belong to included capabilities and not be js2c-excluded.
+  let rep_reg = @replace.v26_15_0_replacements()
+  for rep in self.moonbit_replacements {
+    match rep_reg.find(rep.module_id) {
+      None => errors.push("unknown moonbit replacement module: " + rep.module_id)
+      Some(m) => {
+        if !self.included_capabilities.contains(m.capability) {
+          errors.push(
+            "moonbit replacement '" +
+            rep.module_id +
+            "' belongs to excluded capability '" +
+            m.capability +
+            "'",
+          )
+        }
+        if matches_js2c_exclude(rep.upstream_path, self.js2c_excludes) {
+          errors.push(
+            "moonbit replacement '" +
+            rep.module_id +
+            "' target '" +
+            rep.upstream_path +
+            "' is excluded by js2c_excludes",
+          )
+        }
+      }
+    }
+  }
+
+  if errors.is_empty() {
+    Ok(())
+  } else {
+    Err(errors)
   }
 }
 
@@ -148,6 +316,7 @@ pub fn build_plan(
     moonbit_replacements,
     included_capabilities: resolved.included,
     excluded_capabilities: resolved.excluded,
+    implicitly_excluded_capabilities: resolved.implicitly_excluded,
     strip_binary: resolved.strip,
   }
 }
@@ -183,7 +352,13 @@ pub fn plan_from_toml(
     )
   }
   match @resolver.resolve(reg, parsed.to_spec()) {
-    Ok(res) => Ok(build_plan(reg, res))
+    Ok(res) => {
+      let bp = build_plan(reg, res)
+      match bp.verify_consistency(reg) {
+        Ok(_) => Ok(bp)
+        Err(errs) => Err("BuildPlan consistency error: " + errs.join("; "))
+      }
+    }
     Err(e) => Err(e.message())
   }
 }
@@ -227,6 +402,9 @@ pub fn BuildPlan::to_json_string(self : BuildPlan) -> String {
     "moonbit_replacements": json_replacements_array(self.moonbit_replacements),
     "included_capabilities": json_str_array(self.included_capabilities),
     "excluded_capabilities": json_str_array(self.excluded_capabilities),
+    "implicitly_excluded_capabilities": json_str_array(
+      self.implicitly_excluded_capabilities,
+    ),
     "strip_binary": Json::boolean(self.strip_binary),
   }
   Json::object(obj).stringify(indent=2)

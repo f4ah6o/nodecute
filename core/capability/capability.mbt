@@ -88,6 +88,15 @@ pub fn Registry::all_ids(self : Registry) -> Array[String] {
 }
 
 ///|
+pub fn RemovalStatus::configure_flag(self : RemovalStatus) -> String? {
+  match self {
+    UpstreamNativeOnly(flag) | UpstreamFull(flag) | PatchFull(flag, _) =>
+      Some(flag)
+    MandatoryBootstrap | Unverified => None
+  }
+}
+
+///|
 fn req(target : String) -> DepEdge {
   { target, kind: Required }
 }
@@ -161,14 +170,17 @@ pub fn v26_15_0_registry() -> Registry {
       },
       {
         id: "http2",
-        summary: "HTTP/2 via nghttp2 (note: inspector network tracking references internalBinding('http2'))",
+        summary: "HTTP/2 via nghttp2 (requires OpenSSL/TLS; disabled under --without-ssl)",
         mandatory: false,
         removal: Unverified,
         native_deps: ["deps/nghttp2"],
         cpp_bindings: ["http2"],
         js_modules: ["http2", "internal/http2/core", "internal/http2/compat", "internal/http2/util"],
         js2c_excludes: [],
-        deps: [req("core"), req("networking"), req("http")],
+        // Why required crypto/tls edges: upstream --without-ssl disables HTTP/2
+        // builtins (lib/http2.js, lib/internal/http2/{core,compat}.js) and TLS ALPN,
+        // so http2 must implicitly cascade-exclude whenever crypto/tls is excluded.
+        deps: [req("core"), req("networking"), req("http"), req("crypto"), req("tls")],
       },
       {
         id: "crypto",
