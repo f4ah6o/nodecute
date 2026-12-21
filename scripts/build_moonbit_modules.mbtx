@@ -29,28 +29,6 @@ fn write_file_via_sh(path : String, content : String) -> Unit {
 }
 
 ///|
-fn wrap_module(
-  mod_id : String,
-  mbt_js_path : String,
-  out_js_path : String,
-  adapter_js : String,
-) -> Unit {
-  let header =
-    "/* nodecute:moonbit-module:" + mod_id + " (compiled from modules/" + mod_id + " via moonc --target js) */\n" +
-    "'use strict';\n" +
-    "const __mbt_exports = {};\n" +
-    "(function(exports) {\n"
-  let footer = "\n})(__mbt_exports);\n\n" + adapter_js + "\n"
-  let tmp_hdr = out_js_path + ".hdr.tmp"
-  let tmp_ftr = out_js_path + ".ftr.tmp"
-  write_file_via_sh(tmp_hdr, header)
-  write_file_via_sh(tmp_ftr, footer)
-  run_or_die(
-    "cat '" + tmp_hdr + "' '" + mbt_js_path + "' '" + tmp_ftr + "' > '" + out_js_path + "' && rm -f '" + tmp_hdr + "' '" + tmp_ftr + "'",
-  )
-}
-
-///|
 fn punycode_adapter() -> String {
   let s =
     #|const ucs2 = {
@@ -459,13 +437,13 @@ fn diagnostics_channel_adapter() -> String {
     #|        const ref = symbolChannels.get(entry.name);
     #|        if (ref && ref.deref() === undefined) {
     #|          symbolChannels.delete(entry.name);
-    #|          __mbt_exports.releaseChannel(entry.id, '');
+    #|          __mbt_exports.releaseChannelChecked(entry.id, true, '', entry.gen);
     #|        }
     #|      } else {
     #|        const ref = channels[entry.name];
     #|        if (ref && ref.deref() === undefined) {
     #|          delete channels[entry.name];
-    #|          __mbt_exports.releaseChannel(entry.id, entry.name);
+    #|          __mbt_exports.releaseChannelChecked(entry.id, false, entry.name, entry.gen);
     #|        }
     #|      }
     #|    })
@@ -662,10 +640,10 @@ fn diagnostics_channel_adapter() -> String {
     #|  const ref = typeof WeakRef === 'function' ? new WeakRef(ch) : ch;
     #|  if (typeof name === 'symbol') {
     #|    symbolChannels.set(name, ref);
-    #|    if (cleanupRegistry) cleanupRegistry.register(ch, { isSymbol: true, name, id: ch[kId] });
+    #|    if (cleanupRegistry) cleanupRegistry.register(ch, { isSymbol: true, name, id: ch[kId], gen: __mbt_exports.channelGeneration(ch[kId]) });
     #|  } else {
     #|    channels[name] = ref;
-    #|    if (cleanupRegistry) cleanupRegistry.register(ch, { isSymbol: false, name, id: ch[kId] });
+    #|    if (cleanupRegistry) cleanupRegistry.register(ch, { isSymbol: false, name, id: ch[kId], gen: __mbt_exports.channelGeneration(ch[kId]) });
     #|  }
     #|  return ch;
     #|}
@@ -986,19 +964,16 @@ fn differential_verify_script() -> String {
     #|const fs = require('node:fs');
     #|const path = require('node:path');
     #|const vm = require('node:vm');
-    #|const nodePuny = require('node:punycode');
-    #|const nodeQs = require('node:querystring');
-    #|const nodePath = require('node:path');
-    #|const nodeSd = require('node:string_decoder');
-    #|const nodeDc = require('node:diagnostics_channel');
     #|const { AsyncLocalStorage } = require('node:async_hooks');
+    #|const SELECTED = __SELECTED_MODULES__;
+    #|const has = (id) => SELECTED.includes(id);
     #|
     #|// 0. Bootstrap-isolation & --without-intl syntax safety check:
     #|// load every generated module in a clean VM context without Web globals
     #|// and reject any parse-time \p{...} / \P{...} Unicode property escape that
     #|// would fail V8 compilation when V8_INTL_SUPPORT is disabled.
     #|const forbiddenPropEsc = new RegExp(String.fromCharCode(92) + '[pP]' + String.fromCharCode(123));
-    #|for (const id of ['punycode', 'querystring', 'path', 'string_decoder', 'diagnostics_channel']) {
+    #|for (const id of SELECTED) {
     #|  const src = fs.readFileSync(path.join(__dirname, id + '.js'), 'utf8');
     #|  assert.ok(src.includes('nodecute:moonbit-module:' + id), 'missing provenance marker for ' + id);
     #|  assert.equal(forbiddenPropEsc.test(src), false, 'forbidden Unicode property escape literal found in ' + id + '.js');
@@ -1017,13 +992,10 @@ fn differential_verify_script() -> String {
     #|  assert.ok(mod.exports && typeof mod.exports === 'object', 'bootstrap load returned invalid exports for ' + id);
     #|}
     #|
-    #|const mbtPuny = require(path.join(__dirname, 'punycode.js'));
-    #|const mbtQs = require(path.join(__dirname, 'querystring.js'));
-    #|const mbtPath = require(path.join(__dirname, 'path.js'));
-    #|const mbtSd = require(path.join(__dirname, 'string_decoder.js'));
-    #|const mbtDc = require(path.join(__dirname, 'diagnostics_channel.js'));
-    #|
     #|// 1. Differential punycode
+    #|if (has('punycode')) {
+    #|const nodePuny = require('node:punycode');
+    #|const mbtPuny = require(path.join(__dirname, 'punycode.js'));
     #|for (const s of ['mañana', '☃-⌘', '日本語', 'abc', '']) {
     #|  assert.equal(mbtPuny.encode(s), nodePuny.encode(s));
     #|  assert.equal(mbtPuny.decode(mbtPuny.encode(s)), nodePuny.decode(nodePuny.encode(s)));
@@ -1033,7 +1005,12 @@ fn differential_verify_script() -> String {
     #|  assert.equal(mbtPuny.toUnicode(mbtPuny.toASCII(d)), nodePuny.toUnicode(nodePuny.toASCII(d)));
     #|}
     #|
+    #|}
+    #|
     #|// 2. Differential querystring (UTF-8, 4-byte emoji, broken escapes, unescapeBuffer, duplicate keys)
+    #|if (has('querystring')) {
+    #|const nodeQs = require('node:querystring');
+    #|const mbtQs = require(path.join(__dirname, 'querystring.js'));
     #|for (const s of ['hello world!', 'a=1&b=2', '日本語', '🚀✨', 'foo+bar%20baz', 'bad%ZZesc', 'trail%2']) {
     #|  assert.equal(mbtQs.escape(s), nodeQs.escape(s));
     #|  assert.equal(mbtQs.unescape(mbtQs.escape(s)), nodeQs.unescape(nodeQs.escape(s)));
@@ -1086,7 +1063,12 @@ fn differential_verify_script() -> String {
     #|}
     #|assert.throws(() => mbtQs.escape('\uD800'), { name: 'URIError', code: 'ERR_INVALID_URI' });
     #|
+    #|}
+    #|
     #|// 3. Differential path.posix
+    #|if (has('path')) {
+    #|const nodePath = require('node:path');
+    #|const mbtPath = require(path.join(__dirname, 'path.js'));
     #|for (const p of ['/foo/bar//baz/asdf/quux/..', 'foo/bar/../baz/', '', '/', '/a/b/c.tar.gz', '.hidden', '..', '/..']) {
     #|  assert.equal(mbtPath.posix.normalize(p), nodePath.posix.normalize(p));
     #|  assert.equal(mbtPath.posix.isAbsolute(p), nodePath.posix.isAbsolute(p));
@@ -1131,7 +1113,12 @@ fn differential_verify_script() -> String {
     #|  assert.throws(() => api.format(null), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
     #|  assert.throws(() => api.matchesGlob('/a', 42), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
     #|}
+    #|}
+    #|
     #|// 6. Differential string_decoder (zero-Hex/JSON direct Uint8Array + lastChar/lastNeed/lastTotal/text + invalid UTF-8 boundaries)
+    #|if (has('string_decoder')) {
+    #|const nodeSd = require('node:string_decoder');
+    #|const mbtSd = require(path.join(__dirname, 'string_decoder.js'));
     #|function diffStream(enc, buf, step) {
     #|  const nd = new nodeSd.StringDecoder(enc);
     #|  const md = new mbtSd.StringDecoder(enc);
@@ -1181,8 +1168,13 @@ fn differential_verify_script() -> String {
     #|assert.throws(() => new mbtSd.StringDecoder('utf8').write(123), { code: 'ERR_INVALID_ARG_TYPE' });
     #|assert.throws(() => mbtSd.StringDecoder.prototype.write.call({}, Buffer.from('a')), { code: 'ERR_INVALID_THIS' });
     #|
+    #|}
+    #|
     #|// 7. Differential diagnostics_channel (channel, pub/sub, symbol names, bindStore/runStores/withStoreScope, TracingChannel, BoundedChannel)
     #|async function diffDiagnosticsChannel() {
+    #|  if (!has('diagnostics_channel')) return;
+    #|  const nodeDc = require('node:diagnostics_channel');
+    #|  const mbtDc = require(path.join(__dirname, 'diagnostics_channel.js'));
     #|  function runDcSuite(dc) {
     #|    const out = {};
     #|    const name = 'nodecute.m3.basic';
@@ -1327,9 +1319,32 @@ fn differential_verify_script() -> String {
     #|  linked.unsubscribe(badSub);
     #|  assert.equal(subscribers[3], 0);
     #|  assert.deepEqual(activeEvents, [['active', 3], ['inactive', 3]]);
+    #|  // Empty-string named channel vs anonymous Symbol & duplicate subscribe/store edge checks
+    #|  {
+    #|    const empty = mbtDc.channel('');
+    #|    const other = mbtDc.channel('nodecute.m3.after_empty');
+    #|    const log = [];
+    #|    const fn = (m, n) => log.push([m, n]);
+    #|    assert.equal(mbtDc.hasSubscribers(''), false);
+    #|    assert.equal(nodeDc.hasSubscribers(''), false);
+    #|    mbtDc.subscribe('', fn);
+    #|    empty.subscribe(fn);
+    #|    empty.publish('empty-msg');
+    #|    assert.deepEqual(log, [['empty-msg', ''], ['empty-msg', '']]);
+    #|    assert.equal(mbtDc.hasSubscribers(''), true);
+    #|    assert.equal(mbtDc.unsubscribe('', fn), true);
+    #|    assert.equal(mbtDc.hasSubscribers(''), true);
+    #|    assert.equal(empty.unsubscribe(fn), true);
+    #|    assert.equal(mbtDc.hasSubscribers(''), false);
+    #|    assert.equal(empty.unsubscribe(fn), false);
+    #|    other.subscribe(fn);
+    #|    assert.equal(mbtDc.hasSubscribers(''), false);
+    #|    assert.equal(mbtDc.hasSubscribers('nodecute.m3.after_empty'), true);
+    #|    other.unsubscribe(fn);
+    #|  }
     #|}
     #|diffDiagnosticsChannel().then(() => {
-    #|  console.log('DIFFERENTIAL VERIFICATION PASSED: 5/5 MoonBit modules (bootstrap-isolated, zero-Hex/JSON string_decoder & diagnostics_channel) match Node.js builtins');
+    #|  console.log('DIFFERENTIAL VERIFICATION PASSED: ' + SELECTED.length + '/' + SELECTED.length + ' MoonBit modules (' + (SELECTED.join(', ') || 'none') + ') match Node.js builtins');
     #|}).catch((err) => {
     #|  console.error(err);
     #|  process.exit(1);
@@ -1338,70 +1353,298 @@ fn differential_verify_script() -> String {
 }
 
 ///|
-/// Build Pure MoonBit replacement modules for libnode (`--target js --release`),
-/// wrap them into drop-in `lib/*.js` files + `js2c_overrides.txt`, and run
-/// differential verification against Node.js built-ins.
-/// Usage: `moon run scripts/build_moonbit_modules.mbtx --target native [-- --out dist/modules --verify]`
+fn sh_quote(s : String) -> String {
+  let buf = StringBuilder()
+  buf.write_char('\'')
+  for ch in s {
+    if ch == '\'' {
+      buf.write_string("'\\''")
+    } else {
+      buf.write_char(ch)
+    }
+  }
+  buf.write_char('\'')
+  buf.to_string()
+}
+
+///|
+/// Build Pure MoonBit replacement modules strictly derived from a BuildPlan
+/// JSON (`--plan`), profile TOML (`--profile`), or explicit comma-separated
+/// module list (`--modules`, empty string allowed for 0 modules).
+/// Resolves compiled JS via `moon build --target-dir <source-root>/_build --output-json`
+/// so both standalone checkouts and `moon.work` workspaces work without stale
+/// artifact leakage.
+/// Usage:
+///   moon run scripts/build_moonbit_modules.mbtx --target native -- [--plan <plan.json> | --profile <profile.toml> | --modules <csv>] [--source-root <dir>] [--out <dir>] [--verify]
 fn main {
   let args = @env.args()
   let mut out_dir = "dist/modules"
+  let mut source_root = ""
+  let mut plan_path = ""
+  let mut profile_path = ""
+  let mut modules_csv = ""
+  let mut has_modules_flag = false
   let mut do_verify = false
   let mut i = 1
   while i < args.length() {
     if args[i] == "--out" && i + 1 < args.length() {
       out_dir = args[i + 1]
       i += 1
+    } else if args[i] == "--source-root" && i + 1 < args.length() {
+      source_root = args[i + 1]
+      i += 1
+    } else if args[i] == "--plan" && i + 1 < args.length() {
+      plan_path = args[i + 1]
+      i += 1
+    } else if args[i] == "--profile" && i + 1 < args.length() {
+      profile_path = args[i + 1]
+      i += 1
+    } else if args[i] == "--modules" && i + 1 < args.length() {
+      modules_csv = args[i + 1]
+      has_modules_flag = true
+      i += 1
     } else if args[i] == "--verify" {
       do_verify = true
+    } else {
+      println("ERROR: unknown or incomplete argument: " + args[i])
+      c_exit(2)
     }
     i += 1
   }
 
-  println("=== 1. Building Pure MoonBit replacement modules (--target js --release) ===")
-  run_or_die("moon build --target js --release")
-  run_or_die("mkdir -p '" + out_dir + "'")
+  let mut selector_count = 0
+  if plan_path != "" {
+    selector_count += 1
+  }
+  if profile_path != "" {
+    selector_count += 1
+  }
+  if has_modules_flag {
+    selector_count += 1
+  }
+  if selector_count > 1 {
+    println("ERROR: specify at most one of --plan, --profile, or --modules")
+    c_exit(2)
+  }
 
-  println("=== 2. Packaging drop-in Node.js lib/*.js replacements in " + out_dir + " ===")
-  wrap_module(
-    "punycode",
-    "_build/js/release/build/modules/punycode/punycode.js",
-    out_dir + "/punycode.js",
-    punycode_adapter(),
-  )
-  wrap_module(
-    "querystring",
-    "_build/js/release/build/modules/querystring/querystring.js",
-    out_dir + "/querystring.js",
-    querystring_adapter(),
-  )
-  wrap_module(
-    "path",
-    "_build/js/release/build/modules/path/path.js",
-    out_dir + "/path.js",
-    path_adapter(),
-  )
-  wrap_module(
-    "string_decoder",
-    "_build/js/release/build/modules/string_decoder/string_decoder.js",
-    out_dir + "/string_decoder.js",
-    string_decoder_adapter(),
-  )
-  wrap_module(
-    "diagnostics_channel",
-    "_build/js/release/build/modules/diagnostics_channel/diagnostics_channel.js",
-    out_dir + "/diagnostics_channel.js",
-    diagnostics_channel_adapter(),
-  )
+  // Write adapter templates to a temporary directory so the orchestrator wraps
+  // ONLY the modules selected by BuildPlan/profile/modules without hardcoding 5.
+  let tmp_dir = out_dir + "/._nodecute_build_tmp"
+  run_or_die("rm -rf " + sh_quote(tmp_dir) + " && mkdir -p " + sh_quote(tmp_dir) + " " + sh_quote(out_dir))
+  write_file_via_sh(tmp_dir + "/punycode.adapter.js", punycode_adapter())
+  write_file_via_sh(tmp_dir + "/querystring.adapter.js", querystring_adapter())
+  write_file_via_sh(tmp_dir + "/path.adapter.js", path_adapter())
+  write_file_via_sh(tmp_dir + "/string_decoder.adapter.js", string_decoder_adapter())
+  write_file_via_sh(tmp_dir + "/diagnostics_channel.adapter.js", diagnostics_channel_adapter())
+  write_file_via_sh(tmp_dir + "/_diff_verify.template.cjs", differential_verify_script())
 
-  let map_cmd =
-    "ROOT=$(pwd); printf 'lib/diagnostics_channel.js=%s/" + out_dir + "/diagnostics_channel.js\\nlib/path.js=%s/" + out_dir + "/path.js\\nlib/punycode.js=%s/" + out_dir + "/punycode.js\\nlib/querystring.js=%s/" + out_dir + "/querystring.js\\nlib/string_decoder.js=%s/" + out_dir + "/string_decoder.js\\n' \"$ROOT\" \"$ROOT\" \"$ROOT\" \"$ROOT\" \"$ROOT\" > '" + out_dir + "/js2c_overrides.txt'"
-  run_or_die(map_cmd)
-  println("Wrote " + out_dir + "/js2c_overrides.txt")
-
-  if do_verify {
-    println("=== 3. Running differential verification against Node.js builtins ===")
-    let verify_js = out_dir + "/_diff_verify.cjs"
-    write_file_via_sh(verify_js, differential_verify_script())
-    run_or_die("node '" + verify_js + "' && rm -f '" + verify_js + "'")
+  let driver_js =
+    #|const { execFileSync } = require('node:child_process');
+    #|const { createHash } = require('node:crypto');
+    #|const fs = require('node:fs');
+    #|const path = require('node:path');
+    #|const KNOWN = ['diagnostics_channel', 'path', 'punycode', 'querystring', 'string_decoder'];
+    #|const KNOWN_SET = new Set(KNOWN);
+    #|const outDir = path.resolve(process.env.NC_OUT_DIR);
+    #|const tmpDir = path.resolve(process.env.NC_TMP_DIR);
+    #|const sourceRoot = fs.realpathSync(path.resolve(process.env.NC_SOURCE_ROOT || process.cwd()));
+    #|const planPath = process.env.NC_PLAN_PATH || '';
+    #|const profilePath = process.env.NC_PROFILE_PATH || '';
+    #|const hasModules = process.env.NC_HAS_MODULES === '1';
+    #|const modulesCsv = process.env.NC_MODULES_CSV || '';
+    #|const doVerify = process.env.NC_DO_VERIFY === '1';
+    #|
+    #|function fail(msg) {
+    #|  console.error('ERROR: ' + msg);
+    #|  process.exit(1);
+    #|}
+    #|
+    #|function validateList(rawIds, srcLabel) {
+    #|  const seen = new Set();
+    #|  const out = [];
+    #|  for (const id of rawIds) {
+    #|    if (typeof id !== 'string' || !KNOWN_SET.has(id)) {
+    #|      fail(`unknown replacement module in ${srcLabel}: ${JSON.stringify(id)}`);
+    #|    }
+    #|    if (seen.has(id)) {
+    #|      fail(`duplicate replacement module in ${srcLabel}: ${id}`);
+    #|    }
+    #|    seen.add(id);
+    #|    out.push(id);
+    #|  }
+    #|  return out.sort();
+    #|}
+    #|
+    #|function parsePlan(planObj, srcLabel) {
+    #|  if (!planObj || typeof planObj !== 'object' || !Array.isArray(planObj.moonbit_replacements)) {
+    #|    fail(`${srcLabel} missing moonbit_replacements array`);
+    #|  }
+    #|  const ids = [];
+    #|  for (let i = 0; i < planObj.moonbit_replacements.length; i++) {
+    #|    const rep = planObj.moonbit_replacements[i];
+    #|    const id = rep && (rep.module || rep.module_id);
+    #|    if (typeof id !== 'string' || !KNOWN_SET.has(id)) {
+    #|      fail(`unknown replacement module at ${srcLabel}[${i}]: ${JSON.stringify(id)}`);
+    #|    }
+    #|    if (rep.upstream_path !== undefined && rep.upstream_path !== `lib/${id}.js`) {
+    #|      fail(`unexpected upstream_path for ${id}: ${JSON.stringify(rep.upstream_path)}`);
+    #|    }
+    #|    ids.push(id);
+    #|  }
+    #|  return validateList(ids, srcLabel);
+    #|}
+    #|
+    #|function planFromProfile(profPath) {
+    #|  const absProf = path.resolve(profPath);
+    #|  if (!fs.existsSync(absProf)) fail(`profile not found: ${absProf}`);
+    #|  const toml = fs.readFileSync(absProf, 'utf8');
+    #|  const targetDir = path.join(sourceRoot, '_build');
+    #|  const buildOut = execFileSync(
+    #|    'moon',
+    #|    ['build', '--target', 'native', '--target-dir', targetDir, '--output-json', 'cmd/cute'],
+    #|    { cwd: sourceRoot, encoding: 'utf8' },
+    #|  );
+    #|  const matches = [];
+    #|  for (const line of buildOut.split(/\r?\n/)) {
+    #|    const t = line.trim();
+    #|    if (!t.startsWith('{')) continue;
+    #|    try {
+    #|      const msg = JSON.parse(t);
+    #|      if (msg.$message_type === 'artifact' && msg.target_backend === 'native' && typeof msg.path === 'string' && msg.package.endsWith('cmd/cute')) {
+    #|        matches.push(msg.path);
+    #|      }
+    #|    } catch {}
+    #|  }
+    #|  if (matches.length !== 1) fail(`expected 1 cute executable artifact, got ${matches.length}`);
+    #|  const planJson = execFileSync(matches[0], ['plan-toml', toml], { cwd: sourceRoot, encoding: 'utf8' });
+    #|  return parsePlan(JSON.parse(planJson), absProf);
+    #|}
+    #|
+    #|let selected = [];
+    #|let selectionSource = '';
+    #|if (planPath) {
+    #|  const absPlan = path.resolve(planPath);
+    #|  if (!fs.existsSync(absPlan)) fail(`plan JSON not found: ${absPlan}`);
+    #|  selected = parsePlan(JSON.parse(fs.readFileSync(absPlan, 'utf8')), absPlan);
+    #|  selectionSource = 'plan:' + absPlan;
+    #|} else if (profilePath) {
+    #|  selected = planFromProfile(profilePath);
+    #|  selectionSource = 'profile:' + path.resolve(profilePath);
+    #|} else if (hasModules) {
+    #|  const raw = modulesCsv.trim() === '' ? [] : modulesCsv.split(',').map(s => s.trim());
+    #|  selected = validateList(raw, '--modules');
+    #|  selectionSource = 'modules:' + modulesCsv;
+    #|} else {
+    #|  const fallbackProfile = path.join(sourceRoot, 'profiles/cute-moonbit-minimal.toml');
+    #|  console.warn(`[WARN] No --plan/--profile/--modules specified; deriving defaults from ${fallbackProfile} (4 modules). Pass --plan <build-plan.json> explicitly.`);
+    #|  selected = planFromProfile(fallbackProfile);
+    #|  selectionSource = 'default-profile:' + fallbackProfile;
+    #|}
+    #|
+    #|// Always purge stale module JS files, overrides, and manifest before emitting new plan outputs.
+    #|fs.mkdirSync(outDir, { recursive: true });
+    #|for (const id of KNOWN) {
+    #|  fs.rmSync(path.join(outDir, id + '.js'), { force: true });
+    #|}
+    #|for (const f of ['js2c_overrides.txt', 'js2c_overrides.manifest.json', '_diff_verify.cjs']) {
+    #|  fs.rmSync(path.join(outDir, f), { force: true });
+    #|}
+    #|
+    #|console.log(`=== 1. Building ${selected.length} selected Pure MoonBit module(s) [${selected.join(', ') || 'none'}] from ${sourceRoot} ===`);
+    #|const targetDir = path.join(sourceRoot, '_build');
+    #|const targetDirReal = (() => {
+    #|  fs.mkdirSync(targetDir, { recursive: true });
+    #|  return fs.realpathSync(targetDir);
+    #|})();
+    #|const artifacts = [];
+    #|const overrideLines = [];
+    #|
+    #|for (const id of selected) {
+    #|  const pkgRel = 'modules/' + id;
+    #|  const out = execFileSync(
+    #|    'moon',
+    #|    ['build', '--target', 'js', '--release', '--target-dir', targetDir, '--output-json', pkgRel],
+    #|    { cwd: sourceRoot, encoding: 'utf8' },
+    #|  );
+    #|  const matches = [];
+    #|  for (const line of out.split(/\r?\n/)) {
+    #|    const t = line.trim();
+    #|    if (!t.startsWith('{')) continue;
+    #|    try {
+    #|      const msg = JSON.parse(t);
+    #|      if (
+    #|        msg.$message_type === 'artifact' &&
+    #|        msg.target_backend === 'js' &&
+    #|        typeof msg.path === 'string' &&
+    #|        (msg.package === pkgRel || msg.package === 'f4ah6o/nodecute/' + pkgRel)
+    #|      ) {
+    #|        matches.push(msg.path);
+    #|      }
+    #|    } catch {}
+    #|  }
+    #|  if (matches.length !== 1) {
+    #|    fail(`expected exactly 1 js artifact for ${pkgRel}, got ${matches.length}:\n${out}`);
+    #|  }
+    #|  const resolvedArt = fs.realpathSync(matches[0]);
+    #|  if (resolvedArt !== targetDirReal && !resolvedArt.startsWith(targetDirReal + path.sep)) {
+    #|    fail(`refusing JS artifact outside source-root _build (${targetDirReal}): ${resolvedArt}`);
+    #|  }
+    #|  const mbtJs = fs.readFileSync(resolvedArt, 'utf8');
+    #|  const adapter = fs.readFileSync(path.join(tmpDir, id + '.adapter.js'), 'utf8');
+    #|  const header =
+    #|    `/* nodecute:moonbit-module:${id} (compiled from modules/${id} via moonc --target js) */\n` +
+    #|    `'use strict';\nconst __mbt_exports = {};\n(function(exports) {\n`;
+    #|  const footer = `\n})(__mbt_exports);\n\n${adapter}\n`;
+    #|  const dst = path.join(outDir, id + '.js');
+    #|  const content = header + mbtJs + footer;
+    #|  fs.writeFileSync(dst, content);
+    #|  const buf = Buffer.from(content, 'utf8');
+    #|  artifacts.push({
+    #|    module: id,
+    #|    upstream_path: 'lib/' + id + '.js',
+    #|    moonbit_package: pkgRel,
+    #|    compiled_js: resolvedArt,
+    #|    output_js: dst,
+    #|    bytes: buf.length,
+    #|    sha256: createHash('sha256').update(buf).digest('hex'),
+    #|  });
+    #|  overrideLines.push(`lib/${id}.js=${dst}`);
+    #|}
+    #|
+    #|const overridesPath = path.join(outDir, 'js2c_overrides.txt');
+    #|fs.writeFileSync(overridesPath, overrideLines.length ? overrideLines.join('\n') + '\n' : '');
+    #|const manifestPath = path.join(outDir, 'js2c_overrides.manifest.json');
+    #|fs.writeFileSync(
+    #|  manifestPath,
+    #|  JSON.stringify({ schemaVersion: 1, selection_source: selectionSource, source_root: sourceRoot, out_dir: outDir, modules: selected, artifacts }, null, 2) + '\n',
+    #|);
+    #|console.log(`=== 2. Wrote ${overridesPath} (${overrideLines.length} entries) and ${manifestPath} ===`);
+    #|
+    #|if (doVerify) {
+    #|  console.log(`=== 3. Running differential verification for ${selected.length} module(s) ===`);
+    #|  const tmpl = fs.readFileSync(path.join(tmpDir, '_diff_verify.template.cjs'), 'utf8');
+    #|  const verifyJs = path.join(outDir, '_diff_verify.cjs');
+    #|  fs.writeFileSync(verifyJs, tmpl.replace('__SELECTED_MODULES__', JSON.stringify(selected)));
+    #|  try {
+    #|    execFileSync('node', [verifyJs], { stdio: 'inherit' });
+    #|  } finally {
+    #|    fs.rmSync(verifyJs, { force: true });
+    #|  }
+    #|}
+  let driver_path = tmp_dir + "/_driver.cjs"
+  write_file_via_sh(driver_path, driver_js)
+  let env_prefix =
+    "NC_OUT_DIR=" + sh_quote(out_dir) +
+    " NC_TMP_DIR=" + sh_quote(tmp_dir) +
+    " NC_SOURCE_ROOT=" + sh_quote(source_root) +
+    " NC_PLAN_PATH=" + sh_quote(plan_path) +
+    " NC_PROFILE_PATH=" + sh_quote(profile_path) +
+    " NC_HAS_MODULES=" + (if has_modules_flag { "1" } else { "0" }) +
+    " NC_MODULES_CSV=" + sh_quote(modules_csv) +
+    " NC_DO_VERIFY=" + (if do_verify { "1" } else { "0" })
+  let rc = c_system(@utf8.encode(env_prefix + " node " + sh_quote(driver_path) + "\u0000"))
+  ignore(c_system(@utf8.encode("rm -rf " + sh_quote(tmp_dir) + "\u0000")))
+  if rc != 0 {
+    c_exit(1)
   }
 }

@@ -13,13 +13,23 @@ pub struct ChannelSlot {
   mut sub_count : Int
   mut store_count : Int
   mut alive : Bool
+  mut bound_name : String?
+  mut gen : Int
   subs : Array[Int]
   stores : Array[Int]
 }
 
 ///|
 fn ChannelSlot::new() -> ChannelSlot {
-  { sub_count: 0, store_count: 0, alive: true, subs: [], stores: [] }
+  {
+    sub_count: 0,
+    store_count: 0,
+    alive: true,
+    bound_name: None,
+    gen: 1,
+    subs: [],
+    stores: [],
+  }
 }
 
 ///|
@@ -48,6 +58,8 @@ fn ChannelEngine::alloc_slot(self : ChannelEngine) -> Int {
       slot.sub_count = 0
       slot.store_count = 0
       slot.alive = true
+      slot.bound_name = None
+      slot.gen += 1
       slot.subs.clear()
       slot.stores.clear()
       id
@@ -70,6 +82,7 @@ pub fn ChannelEngine::get_or_create_named(
     Some(id) => id
     None => {
       let id = self.alloc_slot()
+      self.slots[id].bound_name = Some(name)
       self.name_to_id[name] = id
       id
     }
@@ -93,9 +106,49 @@ pub fn ChannelEngine::alloc_anonymous(self : ChannelEngine) -> Int {
 }
 
 ///|
+/// Return the monotonic generation counter for an alive slot, or `-1`.
+pub fn ChannelEngine::channel_generation(
+  self : ChannelEngine,
+  id : Int,
+) -> Int {
+  if id < 0 || id >= self.slots.length() {
+    return -1
+  }
+  let slot = self.slots[id]
+  if !slot.alive {
+    return -1
+  }
+  slot.gen
+}
+
+///|
+/// Release an inactive anonymous (Symbol-keyed) channel slot without ever
+/// touching `name_to_id` (including the empty-string key `""`).
+pub fn ChannelEngine::release_anonymous(
+  self : ChannelEngine,
+  id : Int,
+) -> Bool {
+  if id < 0 || id >= self.slots.length() {
+    return false
+  }
+  let slot = self.slots[id]
+  if !slot.alive || slot.is_active() {
+    return false
+  }
+  match slot.bound_name {
+    Some(_) => return false
+    None => ()
+  }
+  slot.alive = false
+  self.free_ids.push(id)
+  true
+}
+
+///|
 /// Release an inactive channel slot (invoked from WeakRef/FinalizationRegistry
-/// cleanup). Refuses to release slots that still have active subscribers or
-/// bound stores, returning `false`.
+/// cleanup). Why `slot.bound_name` instead of checking `name.length() > 0`:
+/// `""` is a valid string channel name in Node.js; treating empty string as
+/// anonymous leaves `name_to_id[""]` dangling across slot reuse.
 pub fn ChannelEngine::release_channel(
   self : ChannelEngine,
   id : Int,
@@ -108,18 +161,61 @@ pub fn ChannelEngine::release_channel(
   if !slot.alive || slot.is_active() {
     return false
   }
-  if name.length() > 0 {
-    match self.name_to_id.get(name) {
-      Some(mapped_id) =>
-        if mapped_id == id {
-          self.name_to_id.remove(name)
-        }
-      None => ()
+  match slot.bound_name {
+    Some(bound) => {
+      if bound != name {
+        return false
+      }
+      match self.name_to_id.get(bound) {
+        Some(mapped_id) =>
+          if mapped_id == id {
+            self.name_to_id.remove(bound)
+          }
+        None => ()
+      }
     }
+    None =>
+      if name.length() > 0 {
+        return false
+      }
   }
   slot.alive = false
+  slot.bound_name = None
   self.free_ids.push(id)
   true
+}
+
+///|
+/// Release an inactive channel slot only when `(is_symbol, name, gen)` all
+/// match the live slot allocation, blocking stale FinalizationRegistry events
+/// after slot reuse (ABA protection).
+pub fn ChannelEngine::release_channel_checked(
+  self : ChannelEngine,
+  id : Int,
+  is_symbol : Bool,
+  name : String,
+  gen : Int,
+) -> Bool {
+  if id < 0 || id >= self.slots.length() {
+    return false
+  }
+  let slot = self.slots[id]
+  if !slot.alive || slot.is_active() || slot.gen != gen {
+    return false
+  }
+  if is_symbol {
+    self.release_anonymous(id)
+  } else {
+    match slot.bound_name {
+      Some(bound) =>
+        if bound == name {
+          self.release_channel(id, name)
+        } else {
+          false
+        }
+      None => false
+    }
+  }
 }
 
 ///|
@@ -358,9 +454,32 @@ pub fn alloc_anonymous() -> Int {
 }
 
 ///|
+#export_name("channelGeneration")
+pub fn channel_generation(id : Int) -> Int {
+  default_engine.channel_generation(id)
+}
+
+///|
+#export_name("releaseAnonymous")
+pub fn release_anonymous(id : Int) -> Bool {
+  default_engine.release_anonymous(id)
+}
+
+///|
 #export_name("releaseChannel")
 pub fn release_channel(id : Int, name : String) -> Bool {
   default_engine.release_channel(id, name)
+}
+
+///|
+#export_name("releaseChannelChecked")
+pub fn release_channel_checked(
+  id : Int,
+  is_symbol : Bool,
+  name : String,
+  gen : Int,
+) -> Bool {
+  default_engine.release_channel_checked(id, is_symbol, name, gen)
 }
 
 ///|
