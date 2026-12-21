@@ -21,13 +21,14 @@ fn print_usage() -> Unit {
   println("cute — nodecute CLI (Node.js runtime specialization & MoonBit module replacement)")
   println("")
   println("Usage:")
-  println("  cute list                    List capabilities and upstream removal status")
-  println("  cute modules                 List verified MoonBit replacement modules for libnode")
-  println("  cute inspect <profile>       Resolve and inspect a built-in profile")
-  println("  cute plan <profile>          Emit machine-readable JSON Build Plan / Lockfile")
-  println("  cute plan-toml <toml-text>   Parse cute.toml text and emit JSON Build Plan")
+  println("  cute list                        List capabilities and upstream removal status")
+  println("  cute modules                     List verified MoonBit replacement modules for libnode")
+  println("  cute inspect <profile>           Resolve and inspect a built-in profile")
+  println("  cute plan <profile>              Emit machine-readable JSON Build Plan / Lockfile")
+  println("  cute plan-toml <toml-text>       Parse cute.toml text and emit JSON Build Plan")
+  println("  cute verify-plan <plan-json>     Strictly validate a BuildPlan JSON lockfile")
   println("")
-  println("Built-in profiles: upstream-full, upstream-minimal, cute-minimal, cute-p1-minimal, cute-p1-libnode, cute-desktop, cute-emoon, cute-moonbit-libnode, cute-cli")
+  println("Built-in profiles: upstream-full, upstream-minimal, cute-minimal, cute-p1-minimal, cute-p1-libnode, cute-desktop, cute-emoon, cute-moonbit-minimal, cute-moonbit-libnode, cute-cli")
 }
 
 ///|
@@ -128,6 +129,27 @@ fn cmd_plan_toml(toml_text : String) -> Unit {
 }
 
 ///|
+fn cmd_verify_plan(plan_json : String) -> Unit {
+  let reg = @capability.v26_15_0_registry()
+  match @plan.BuildPlan::from_json_string(plan_json, reg) {
+    Err(errs) => fail_exit("Error: invalid BuildPlan: " + errs.join("; "))
+    Ok(bp) =>
+      println(
+        "OK: profile=" +
+        bp.profile_name +
+        " mode=" +
+        bp.build_mode +
+        " included=" +
+        bp.included_capabilities.length().to_string() +
+        " excluded=" +
+        bp.excluded_capabilities.length().to_string() +
+        " replacements=" +
+        bp.moonbit_replacements.length().to_string(),
+      )
+  }
+}
+
+///|
 fn main {
   let args = @env.args()
   if args.length() < 2 {
@@ -136,25 +158,41 @@ fn main {
   }
   match args[1] {
     "-h" | "--help" | "help" => print_usage()
-    "list" => cmd_list()
-    "modules" => cmd_modules()
+    "list" =>
+      if args.length() == 2 {
+        cmd_list()
+      } else {
+        fail_exit("Error: unexpected argument '" + args[2] + "' for 'list'")
+      }
+    "modules" =>
+      if args.length() == 2 {
+        cmd_modules()
+      } else {
+        fail_exit("Error: unexpected argument '" + args[2] + "' for 'modules'")
+      }
     "inspect" =>
-      if args.length() >= 3 {
+      if args.length() == 3 {
         cmd_inspect(args[2])
       } else {
         fail_exit("Usage: cute inspect <profile>")
       }
     "plan" =>
-      if args.length() >= 3 {
+      if args.length() == 3 {
         cmd_plan(args[2])
       } else {
         fail_exit("Usage: cute plan <profile>")
       }
     "plan-toml" =>
-      if args.length() >= 3 {
+      if args.length() == 3 {
         cmd_plan_toml(args[2])
       } else {
         fail_exit("Usage: cute plan-toml <toml-text>")
+      }
+    "verify-plan" =>
+      if args.length() == 3 {
+        cmd_verify_plan(args[2])
+      } else {
+        fail_exit("Usage: cute verify-plan <plan-json>")
       }
     other => fail_exit("Error: unknown command '" + other + "'")
   }

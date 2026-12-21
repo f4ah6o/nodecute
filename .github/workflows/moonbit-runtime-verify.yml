@@ -4,12 +4,16 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'core/**'
+      - 'cmd/cute/**'
       - 'modules/**'
       - 'patches/**'
+      - 'profiles/**'
+      - 'upstream/**'
+      - 'moon.mod'
       - 'scripts/build_moonbit_modules.mbtx'
       - 'scripts/verify_runtime_plan.cjs'
-      - 'profiles/cute-moonbit-libnode.toml'
-      - 'profiles/cute-moonbit-minimal.toml'
+      - 'scripts/verify_runtime_plan_test.mbtx'
       - '.github/workflows/moonbit-runtime-verify.yml'
 
 concurrency:
@@ -64,20 +68,22 @@ jobs:
       - name: Build MoonBit replacement modules and emit BuildPlan JSON
         run: |
           set -euo pipefail
+          mkdir -p /tmp/nodecute-artifacts
           moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
           test -s dist/modules/js2c_overrides.txt
 
           moon build --target native cmd/cute
           CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
           test -n "$CUTE_BIN"
-          "$CUTE_BIN" plan-toml "$(cat ${{ matrix.profile_toml }})" > /tmp/build-plan.json
-          test -s /tmp/build-plan.json
-          cat /tmp/build-plan.json
+          "$CUTE_BIN" plan-toml "$(cat ${{ matrix.profile_toml }})" > /tmp/nodecute-artifacts/build-plan.json
+          test -s /tmp/nodecute-artifacts/build-plan.json
+          "$CUTE_BIN" verify-plan "$(cat /tmp/nodecute-artifacts/build-plan.json)"
+          cat /tmp/nodecute-artifacts/build-plan.json
 
       - name: Capture upstream Node.js v26.15.0 differential baseline
         run: |
-          node scripts/verify_runtime_plan.cjs --dump-diff /tmp/upstream-diff.json
-          test -s /tmp/upstream-diff.json
+          node scripts/verify_runtime_plan.cjs --dump-diff /tmp/nodecute-artifacts/upstream-diff.json
+          test -s /tmp/nodecute-artifacts/upstream-diff.json
 
       - name: Restore ccache
         uses: actions/cache@v4
@@ -113,14 +119,14 @@ jobs:
 
           FLAGS=$(python3 - << 'PY'
           import json
-          plan = json.load(open('/tmp/build-plan.json'))
+          plan = json.load(open('/tmp/nodecute-artifacts/build-plan.json'))
           print(' '.join(plan['configure_flags']))
           PY
           )
 
           python3 ./configure.py --ninja \
             --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" \
-            $FLAGS
+            $FLAGS 2>&1 | tee /tmp/nodecute-artifacts/configure.log
 
           # Verify non-destructive guarantee: configure.py must not mutate upstream lib/*.js
           diff -u /tmp/lib_diff_before.txt <(git diff lib/)
@@ -138,29 +144,39 @@ jobs:
 
           if [ "${{ matrix.mode }}" = "executable" ]; then
             test -x out/Release/node
+            sha256sum out/Release/node > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
             ./out/Release/node "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" \
-              --plan /tmp/build-plan.json \
+              --plan /tmp/nodecute-artifacts/build-plan.json \
               --binary /tmp/node-src/out/Release/node \
               --js2c-file /tmp/node-src/out/Release/gen/node_javascript.cc \
-              --diff-against /tmp/upstream-diff.json \
-              --report /tmp/verify-report-${{ matrix.name }}.json \
+              --diff-against /tmp/nodecute-artifacts/upstream-diff.json \
+              --report /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json \
+              --evidence-out /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json \
+              --source-sha "${{ github.sha }}" \
               --mode executable
             ls -lh out/Release/node
           else
-            LIBNODE_A=$(find out/Release -name 'libnode.a' | head -n 1)
+            # Verify exact libnode.a linked into embedtest via Ninja link inputs (never find | head -n 1)
+            ninja -C out/Release -t inputs embedtest > /tmp/nodecute-artifacts/embedtest-inputs.txt
+            LIBNODE_REL=$(grep -E '(^|/)libnode\.a$' /tmp/nodecute-artifacts/embedtest-inputs.txt | sort -u)
+            test "$(echo "$LIBNODE_REL" | wc -l)" -eq 1
+            LIBNODE_A="out/Release/$LIBNODE_REL"
             test -s "$LIBNODE_A"
             test -x out/Release/embedtest
+            sha256sum "$LIBNODE_A" out/Release/embedtest > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
             ls -lh "$LIBNODE_A" out/Release/embedtest
 
-            EMBED_JS=$(python3 - "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" "$LIBNODE_A" "${{ matrix.name }}" << 'PY'
+            EMBED_JS=$(python3 - "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" "$LIBNODE_A" "${{ matrix.name }}" "${{ github.sha }}" << 'PY'
           import json, os, sys
-          script_path, libnode_a, name = sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3]
+          script_path, libnode_a, name, sha = sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3], sys.argv[4]
           opts = {
-              "planPath": "/tmp/build-plan.json",
+              "planPath": "/tmp/nodecute-artifacts/build-plan.json",
               "binaryPath": libnode_a,
               "js2cFile": "/tmp/node-src/out/Release/gen/node_javascript.cc",
-              "diffAgainst": "/tmp/upstream-diff.json",
-              "reportPath": f"/tmp/verify-report-{name}.json",
+              "diffAgainst": "/tmp/nodecute-artifacts/upstream-diff.json",
+              "reportPath": f"/tmp/nodecute-artifacts/verify-report-{name}.json",
+              "evidenceOut": f"/tmp/nodecute-artifacts/integration-evidence-{name}.json",
+              "sourceSha": sha,
               "mode": "libnode-static",
               "throwOnFail": True,
           }
@@ -170,11 +186,15 @@ jobs:
             ./out/Release/embedtest "$EMBED_JS"
           fi
 
-          cat /tmp/verify-report-${{ matrix.name }}.json
+          test -s /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json
+          test -s /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json
+          cat /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json
+          cat /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json
 
-      - name: Upload verification report
+      - name: Upload verification artifacts (always)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: moonbit-runtime-verify-${{ matrix.name }}
-          path: /tmp/verify-report-${{ matrix.name }}.json
+          path: /tmp/nodecute-artifacts/
           retention-days: 30

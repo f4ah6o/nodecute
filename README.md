@@ -113,11 +113,12 @@ moon run --target native cmd/cute -- inspect cute-moonbit-libnode
 moon run --target native cmd/cute -- plan cute-moonbit-libnode
 moon run --target native cmd/cute -- plan-toml "$(cat profiles/cute-moonbit-minimal.toml)"
 moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
+moon run scripts/verify_runtime_plan_test.mbtx --target native
 ```
 
 ## Repository Layout
 
-- `core/` — Pure MoonBit `cute.toml` parser, capability registry, MoonBit replacement registry (`core/replace`), dependency graph, implicit-cascade resolver (`core/resolver`), and deterministic JSON Build Plan / Lockfile v1 planner + consistency verifier (`core/plan`)
+- `core/` — Pure MoonBit `cute.toml` parser, capability registry, MoonBit replacement registry (`core/replace`), dependency graph, implicit-cascade resolver (`core/resolver`), deterministic JSON Build Plan / Lockfile v1 planner + strict JSON parser & consistency verifier (`core/plan`), and R3 differential corpus & `integration-evidence.json` v1 verifier (`core/verify`)
 - `modules/` — Pure MoonBit drop-in Node.js built-in module implementations (`modules/path`, `modules/punycode`, `modules/querystring`, `modules/string_decoder`) compiled via `moon build --target js --release`
 - `scripts/` — Pure MoonBit module build & differential verification (`scripts/build_moonbit_modules.mbtx`) and runtime BuildPlan/provenance/differential verifier (`scripts/verify_runtime_plan.cjs`)
 - `cmd/cute/` — `cute` CLI entrypoint (`list`, `modules`, `inspect`, `plan`, `plan-toml`) with strict non-zero exit + `stderr` diagnostics

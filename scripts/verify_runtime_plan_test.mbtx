@@ -1,0 +1,227 @@
+----
+import {
+  "moonbitlang/core/encoding/utf8",
+}
+----
+
+///|
+#borrow(cmd)
+extern "C" fn c_system(cmd : Bytes) -> Int = "system"
+
+///|
+extern "C" fn c_exit(code : Int) -> Unit = "exit"
+
+///|
+fn run_sh(cmd : String) -> Int {
+  c_system(@utf8.encode(cmd + "\u0000"))
+}
+
+///|
+fn run_or_die(cmd : String) -> Unit {
+  let rc = run_sh(cmd)
+  if rc != 0 {
+    println("FAIL: command failed (rc=" + rc.to_string() + "): " + cmd)
+    c_exit(1)
+  }
+}
+
+///|
+/// Assert that running `cmd` exits non-zero, produces empty stdout, and prints
+/// `expected_stderr_substr` to stderr.
+fn assert_reject(
+  tmp_dir : String,
+  label : String,
+  cmd : String,
+  expected_stderr_substr : String,
+) -> Unit {
+  let out_file = tmp_dir + "/last.out"
+  let err_file = tmp_dir + "/last.err"
+  let full = cmd + " > '" + out_file + "' 2> '" + err_file + "'"
+  let rc = run_sh(full)
+  if rc == 0 {
+    println("FAIL [" + label + "]: expected non-zero exit code, got 0")
+    ignore(run_sh("cat '" + out_file + "'"))
+    c_exit(1)
+  }
+  let out_nonempty = run_sh("test -s '" + out_file + "'")
+  if out_nonempty == 0 {
+    println("FAIL [" + label + "]: expected empty stdout on rejection, got:")
+    ignore(run_sh("cat '" + out_file + "'"))
+    c_exit(1)
+  }
+  let matched = run_sh(
+    "grep -Fq -- '" + expected_stderr_substr + "' '" + err_file + "'",
+  )
+  if matched != 0 {
+    println(
+      "FAIL [" +
+      label +
+      "]: stderr did not contain expected reason '" +
+      expected_stderr_substr +
+      "'; actual stderr:",
+    )
+    ignore(run_sh("cat '" + err_file + "'"))
+    c_exit(1)
+  }
+  println("PASS [reject]: " + label)
+}
+
+///|
+fn main {
+  let tmp_dir = "/tmp/nodecute-verify-r3-test"
+  run_or_die("rm -rf '" + tmp_dir + "' && mkdir -p '" + tmp_dir + "'")
+
+  // 1. Build cute CLI and emit a real complete BuildPlan JSON for upstream-full.
+  run_or_die("moon build --target native cmd/cute")
+  run_or_die(
+    "CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1); " +
+    "test -n \"$CUTE_BIN\"; " +
+    "\"$CUTE_BIN\" plan upstream-full > '" + tmp_dir + "/plan.json'",
+  )
+
+  // 2. Verify cute verify-plan accepts the real plan and rejects a 2-field plan.
+  run_or_die(
+    "CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1); " +
+    "\"$CUTE_BIN\" verify-plan \"$(cat '" + tmp_dir + "/plan.json')\"",
+  )
+  assert_reject(
+    tmp_dir,
+    "cute verify-plan rejects 2-field plan",
+    "CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1); \"$CUTE_BIN\" verify-plan '{\"lockfile_version\":1,\"upstream_tag\":\"v26.15.0\"}'",
+    "missing required field",
+  )
+
+  // 3. Dump real upstream differential baseline using the active Node.js v26.15.0 binary.
+  run_or_die(
+    "node scripts/verify_runtime_plan.cjs --dump-diff '" + tmp_dir + "/diff.json'",
+  )
+
+  // 4. Positive control: complete plan + real binary + complete 5-section diff corpus must PASS
+  //    and emit a valid R3 integration-evidence.json v1.
+  run_or_die(
+    "node scripts/verify_runtime_plan.cjs " +
+    "--plan '" + tmp_dir + "/plan.json' " +
+    "--binary \"$(command -v node)\" " +
+    "--diff-against '" + tmp_dir + "/diff.json' " +
+    "--mode executable " +
+    "--report '" + tmp_dir + "/report.json' " +
+    "--evidence-out '" + tmp_dir + "/evidence.json' " +
+    "--source-sha 90a2029d6cc43b6c901fda0fbac50f70a47d1edd",
+  )
+  run_or_die(
+    "node -e \"const fs=require('node:fs'),a=require('node:assert/strict');" +
+    "const r=JSON.parse(fs.readFileSync('" + tmp_dir + "/report.json','utf8'));" +
+    "a.equal(r.counts.FAIL,0); a.equal(r.differential.sections_verified,5); a.ok(r.differential.cases_verified>0);" +
+    "const ev=JSON.parse(fs.readFileSync('" + tmp_dir + "/evidence.json','utf8'));" +
+    "a.equal(ev.schemaVersion,1); a.equal(ev.repository,'f4ah6o/nodecute'); a.equal(ev.measured,true); a.ok(['x64','arm64'].includes(ev.arch));" +
+    "\"",
+  )
+  println("PASS [positive]: complete upstream-full plan + 5-section diff corpus + R3 evidence")
+
+  // 5. Generate single-mutation fixtures from the valid complete plan and corpus.
+  run_or_die(
+    "node -e \"" +
+    "const fs=require('node:fs');" +
+    "const basePlan=JSON.parse(fs.readFileSync('" + tmp_dir + "/plan.json','utf8'));" +
+    "const baseDiff=JSON.parse(fs.readFileSync('" + tmp_dir + "/diff.json','utf8'));" +
+    "const w=(n,o)=>fs.writeFileSync('" + tmp_dir + "/'+n,JSON.stringify(o,null,2));" +
+    "w('plan_bad_ver.json',{...basePlan,upstream_tag:'v0.0.0'});" +
+    "w('plan_two_fields.json',{lockfile_version:1,upstream_tag:process.version});" +
+    "w('plan_unknown_cap.json',{...basePlan,included_capabilities:[...basePlan.included_capabilities,'__unknown__']});" +
+    "w('diff_empty.json',{});" +
+    "w('diff_partial.json',{punycode:baseDiff.punycode});" +
+    "w('diff_extra.json',{...baseDiff,bogus:{a:1}});" +
+    "w('diff_changed.json',{...baseDiff,punycode:{...baseDiff.punycode,'enc:abc':['wrong','wrong']}});" +
+    "\"",
+  )
+
+  let base_cmd =
+    "node scripts/verify_runtime_plan.cjs --plan '" +
+    tmp_dir +
+    "/plan.json' --diff-against '" +
+    tmp_dir +
+    "/diff.json'"
+
+  // 6. Single-mutation negative assertions (checking exit code, clean stdout, and exact stderr reason).
+  assert_reject(
+    tmp_dir,
+    "different upstream_tag",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan_bad_ver.json' --diff-against '" + tmp_dir + "/diff.json'",
+    "upstream_version",
+  )
+  assert_reject(
+    tmp_dir,
+    "plan with only two fields",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan_two_fields.json' --diff-against '" + tmp_dir + "/diff.json'",
+    "missing required BuildPlan field",
+  )
+  assert_reject(
+    tmp_dir,
+    "unknown capability in complete plan",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan_unknown_cap.json' --diff-against '" + tmp_dir + "/diff.json'",
+    "unknown capability",
+  )
+  assert_reject(
+    tmp_dir,
+    "unsupported CLI option",
+    base_cmd + " --unknown-option",
+    "unknown or unexpected CLI argument",
+  )
+  assert_reject(
+    tmp_dir,
+    "duplicate CLI option",
+    base_cmd + " --mode executable --mode executable",
+    "duplicate option",
+  )
+  assert_reject(
+    tmp_dir,
+    "missing CLI option value",
+    base_cmd + " --mode",
+    "requires a value",
+  )
+  assert_reject(
+    tmp_dir,
+    "empty comparison corpus {}",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan.json' --diff-against '" + tmp_dir + "/diff_empty.json'",
+    "missing required section",
+  )
+  assert_reject(
+    tmp_dir,
+    "partial comparison corpus",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan.json' --diff-against '" + tmp_dir + "/diff_partial.json'",
+    "missing required section",
+  )
+  assert_reject(
+    tmp_dir,
+    "extra section in comparison corpus",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan.json' --diff-against '" + tmp_dir + "/diff_extra.json'",
+    "unexpected extra section",
+  )
+  assert_reject(
+    tmp_dir,
+    "changed expected result in comparison corpus",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan.json' --diff-against '" + tmp_dir + "/diff_changed.json'",
+    "diff:punycode",
+  )
+  assert_reject(
+    tmp_dir,
+    "mode conflict (--mode libnode-static vs executable plan)",
+    base_cmd + " --mode libnode-static",
+    "conflicts with plan.build_mode",
+  )
+  assert_reject(
+    tmp_dir,
+    "omitted --diff-against fails closed",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan.json'",
+    "--diff-against <path> is required",
+  )
+  assert_reject(
+    tmp_dir,
+    "--diagnostic-partial cannot return overall success",
+    "node scripts/verify_runtime_plan.cjs --plan '" + tmp_dir + "/plan.json' --diagnostic-partial",
+    "partial diagnostic run cannot return overall success",
+  )
+
+  run_or_die("rm -rf '" + tmp_dir + "'")
+  println("ALL R3 FORMAL REGRESSION CHECKS PASSED (1 positive + 14 single-mutation rejections)")
+}

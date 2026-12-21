@@ -40,7 +40,7 @@ jobs:
           moon test --target native
           moon test --target js
 
-      - name: Smoke test cute CLI
+      - name: Smoke test cute CLI & formal R3 verifier regression suite
         run: |
           moon build --target native cmd/cute
           CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
@@ -51,13 +51,13 @@ jobs:
           "$CUTE_BIN" inspect cute-moonbit-libnode
           "$CUTE_BIN" plan cute-p1-minimal
           "$CUTE_BIN" plan cute-p1-libnode
+          "$CUTE_BIN" plan cute-moonbit-minimal
           "$CUTE_BIN" plan cute-moonbit-libnode
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-p1-libnode.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-minimal.toml)"
           node --check scripts/verify_runtime_plan.cjs
-          node scripts/verify_runtime_plan.cjs --dump-diff /tmp/upstream-diff.json
-          test -s /tmp/upstream-diff.json
+          moon run scripts/verify_runtime_plan_test.mbtx --target native
           # Verify CLI errors exit non-zero and write diagnostics to stderr (not stdout)
           set +e
           "$CUTE_BIN" plan nonexistent-profile > /tmp/cute-out.txt 2> /tmp/cute-err.txt
@@ -112,7 +112,7 @@ jobs:
         run: |
           moon run scripts/build_moonbit_modules.mbtx --target native
 
-      - name: Verify v26.15.0 patch stack (non-destructive js2c overrides + A->B->A reconfigure)
+      - name: Verify v26.15.0 patch stack (non-destructive js2c overrides + same-mode A->B->A reconfigure)
         run: |
           set -euo pipefail
 
@@ -145,13 +145,14 @@ jobs:
           sha256sum lib/punycode.js lib/querystring.js lib/path.js lib/string_decoder.js > /tmp/lib_sha_orig.txt
           git diff lib/ > /tmp/lib_diff_base.txt
 
-          # Phase A: configure without --js2c-override-file (executable)
-          python3 ./configure.py --ninja \
-            --without-wasi --without-brotli --without-zstd \
+          COMMON_FLAGS="--ninja --without-wasi --without-brotli --without-zstd \
             --without-ssl --without-inspector --without-intl \
             --without-npm --without-sqlite --without-ffi --without-amaro \
             --without-lief --without-node-snapshot --without-node-code-cache \
-            --disable-single-executable-application
+            --disable-single-executable-application"
+
+          # Phase A: same build mode (executable) WITHOUT --js2c-override-file
+          python3 ./configure.py $COMMON_FLAGS
           test -s out/Release/build.ninja
           test -s out/Release/obj/node_base.ninja
           test -s node_js2c_excludes.txt
@@ -161,21 +162,17 @@ jobs:
           grep -q '^lib/internal/crypto/$' node_js2c_excludes.txt
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           assert_not_in_file "--override-file|node_js2c_overrides\.txt" out/Release/obj/node_base.ninja
+          ninja -C out/Release -t commands gen/node_javascript.cc > /tmp/js2c_cmd_a.txt
+          assert_not_in_file "--override-file|node_js2c_overrides\.txt" /tmp/js2c_cmd_a.txt
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt
 
-          # Phase B: reconfigure WITH --js2c-override-file (libnode shared)
-          python3 ./configure.py --ninja --shared \
-            --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" \
-            --without-wasi --without-brotli --without-zstd \
-            --without-ssl --without-inspector --without-intl \
-            --without-npm --without-sqlite --without-ffi --without-amaro \
-            --without-lief --without-node-snapshot --without-node-code-cache \
-            --disable-single-executable-application
+          # Phase B: same build mode (executable) WITH --js2c-override-file
+          python3 ./configure.py $COMMON_FLAGS \
+            --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt"
           test -s out/Release/build.ninja
           test -s out/Release/obj/node_base.ninja
-          grep -q 'libnode\.so' out/Release/build.ninja
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           test -s node_js2c_overrides.txt
           grep -q '^lib/punycode\.js=' node_js2c_overrides.txt
@@ -188,23 +185,21 @@ jobs:
           grep -q 'dist/modules/querystring\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/path\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/string_decoder\.js' out/Release/obj/node_base.ninja
-          # Non-destructive guarantee: upstream lib/*.js must remain untouched
+          ninja -C out/Release -t commands gen/node_javascript.cc > /tmp/js2c_cmd_b.txt
+          grep -q -- '--override-file' /tmp/js2c_cmd_b.txt
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt
 
-          # Phase A': reconfigure back WITHOUT --js2c-override-file
-          python3 ./configure.py --ninja --shared \
-            --without-wasi --without-brotli --without-zstd \
-            --without-ssl --without-inspector --without-intl \
-            --without-npm --without-sqlite --without-ffi --without-amaro \
-            --without-lief --without-node-snapshot --without-node-code-cache \
-            --disable-single-executable-application
+          # Phase A': same build mode (executable) back WITHOUT --js2c-override-file
+          python3 ./configure.py $COMMON_FLAGS
           test -s out/Release/build.ninja
           test -s out/Release/obj/node_base.ninja
           test ! -e node_js2c_overrides.txt
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           assert_not_in_file "--override-file|node_js2c_overrides\.txt|dist/modules/" out/Release/obj/node_base.ninja
+          ninja -C out/Release -t commands gen/node_javascript.cc > /tmp/js2c_cmd_a2.txt
+          assert_not_in_file "--override-file|node_js2c_overrides\.txt" /tmp/js2c_cmd_a2.txt
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt

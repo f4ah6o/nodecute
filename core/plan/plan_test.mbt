@@ -195,3 +195,70 @@ test "cute-moonbit-libnode lowers per-module MoonBit replacements with 0004 patc
   assert_true(json_out.contains("\"dist/modules/querystring.js\""))
   assert_true(json_out.contains("\"modules/string_decoder\""))
 }
+
+///|
+/// Verify BuildPlan::from_json_string roundtrips every built-in profile cleanly
+/// and rejects incomplete plans, unknown capabilities, unknown keys, and contradictions.
+test "BuildPlan::from_json_string enforces strict lockfile schema and consistency" {
+  let reg = @capability.v26_15_0_registry()
+  let names = [
+    "upstream-full", "upstream-minimal", "cute-minimal", "cute-p1-minimal",
+    "cute-p1-libnode", "cute-desktop", "cute-cli", "cute-emoon",
+    "cute-moonbit-minimal", "cute-moonbit-libnode",
+  ]
+  for name in names {
+    let prof = @plan.builtin_profile(name).unwrap()
+    let res = @resolver.resolve(reg, prof).unwrap()
+    let bp = @plan.build_plan(reg, res)
+    let json_text = bp.to_json_string()
+    match @plan.BuildPlan::from_json_string(json_text, reg) {
+      Ok(parsed) => assert_eq(parsed, bp)
+      Err(errs) =>
+        fail("roundtrip failed for '" + name + "': " + errs.join("; "))
+    }
+  }
+
+  // Two-field truncated plan must be rejected with missing field errors.
+  let two_fields =
+    #|{"lockfile_version": 1, "upstream_tag": "v26.15.0"}
+  match @plan.BuildPlan::from_json_string(two_fields, reg) {
+    Ok(_) => fail("expected two-field plan to be rejected")
+    Err(errs) => {
+      let joined = errs.join("\n")
+      assert_true(joined.contains("missing required field 'profile'"))
+      assert_true(joined.contains("missing required field 'included_capabilities'"))
+    }
+  }
+
+  // Unknown capability inside a complete plan must be rejected.
+  let full_res = @resolver.resolve(reg, @plan.builtin_profile("upstream-full").unwrap()).unwrap()
+  let full_bp = @plan.build_plan(reg, full_res)
+  let with_unknown = full_bp.to_json_string().replace(
+    old="\"core\"",
+    new="\"core\", \"__unknown__\"",
+  )
+  match @plan.BuildPlan::from_json_string(with_unknown, reg) {
+    Ok(_) => fail("expected unknown capability to be rejected")
+    Err(errs) => assert_true(errs.join("\n").contains("unknown capability"))
+  }
+
+  // Unknown top-level field must be rejected.
+  let with_extra_key = full_bp.to_json_string().replace(
+    old="\"lockfile_version\": 1,",
+    new="\"lockfile_version\": 1, \"unexpected_key\": true,",
+  )
+  match @plan.BuildPlan::from_json_string(with_extra_key, reg) {
+    Ok(_) => fail("expected unknown top-level field to be rejected")
+    Err(errs) => assert_true(errs.join("\n").contains("unknown top-level BuildPlan field"))
+  }
+
+  // Mode vs configure_flags conflict must be rejected.
+  let mode_conflict = full_bp.to_json_string().replace(
+    old="\"build_mode\": \"executable\"",
+    new="\"build_mode\": \"libnode-static\"",
+  )
+  match @plan.BuildPlan::from_json_string(mode_conflict, reg) {
+    Ok(_) => fail("expected build_mode conflict to be rejected")
+    Err(errs) => assert_true(errs.join("\n").contains("libnode-static"))
+  }
+}
