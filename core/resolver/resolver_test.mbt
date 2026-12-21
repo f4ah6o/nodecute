@@ -12,6 +12,9 @@ test "resolve rejects exclude conflict with concrete dependency path" {
     static_lib: false,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: false,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -39,6 +42,9 @@ test "resolve rejects mandatory and unverified exclusions" {
     static_lib: false,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: false,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -54,6 +60,9 @@ test "resolve rejects mandatory and unverified exclusions" {
     static_lib: false,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: false,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -69,6 +78,9 @@ test "resolve rejects mandatory and unverified exclusions" {
     static_lib: false,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: false,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -96,6 +108,9 @@ test "resolve computes implicit cascade exclusions and detects shared-flag/http2
     static_lib: false,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -126,6 +141,9 @@ test "resolve computes implicit cascade exclusions and detects shared-flag/http2
     static_lib: false,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -145,6 +163,9 @@ test "resolve computes implicit cascade exclusions and detects shared-flag/http2
     static_lib: false,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -169,6 +190,9 @@ test "resolve computes implicit cascade exclusions and detects shared-flag/http2
     static_lib: false,
     intl_mode: "none",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -191,6 +215,9 @@ test "resolve computes implicit cascade exclusions and detects shared-flag/http2
     static_lib: false,
     intl_mode: "none",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -206,6 +233,9 @@ test "resolve computes implicit cascade exclusions and detects shared-flag/http2
     static_lib: false,
     intl_mode: "small-icu",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -222,6 +252,9 @@ test "resolve computes implicit cascade exclusions and detects shared-flag/http2
     static_lib: false,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -251,6 +284,9 @@ test "resolve accepts cute-p1-minimal profile deterministically" {
     static_lib: false,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -283,6 +319,9 @@ test "resolve validates MoonBit replacement modules" {
     static_lib: true,
     intl_mode: "small-icu",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -302,6 +341,9 @@ test "resolve validates MoonBit replacement modules" {
     static_lib: true,
     intl_mode: "",
     lto: false,
+    lto_mode: "none",
+    export_policy: "full",
+    gc_sections: false,
     strip: true,
     target: "linux-amd64",
     apply_js2c_excludes: true,
@@ -310,4 +352,44 @@ test "resolve validates MoonBit replacement modules" {
     @resolver.resolve(reg, bad_mod),
     Err(UnknownReplaceModule("does_not_exist")),
   )
+}
+
+///|
+/// Verify resolver validates export_policy and lto_mode link options.
+test "resolve validates export_policy and lto_mode link options" {
+  let reg = @capability.v26_15_0_registry()
+  let ok_prof : @resolver.ProfileSpec = {
+    name: "napi-gc-thin",
+    include_caps: ["core"],
+    exclude_caps: [],
+    replace_modules: [],
+    shared: false,
+    static_lib: true,
+    intl_mode: "",
+    lto: true,
+    lto_mode: "thin",
+    export_policy: "napi-only",
+    gc_sections: true,
+    strip: true,
+    target: "linux-amd64",
+    apply_js2c_excludes: true,
+  }
+  match @resolver.resolve(reg, ok_prof) {
+    Ok(res) => {
+      assert_eq(res.export_policy, "napi-only")
+      assert_true(res.gc_sections)
+      assert_eq(res.lto_mode, "thin")
+      assert_true(res.lto)
+    }
+    Err(e) => fail("unexpected error: " + e.message())
+  }
+
+  let bad_policy : @resolver.ProfileSpec = {
+    ..ok_prof,
+    export_policy: "invalid",
+  }
+  assert_true(@resolver.resolve(reg, bad_policy) is Err(InvalidLinkOption(_)))
+
+  let bad_lto : @resolver.ProfileSpec = { ..ok_prof, lto_mode: "bogus" }
+  assert_true(@resolver.resolve(reg, bad_lto) is Err(InvalidLinkOption(_)))
 }

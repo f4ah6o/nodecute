@@ -27,6 +27,7 @@ fn print_usage() -> Unit {
   println("  cute plan <profile>              Emit machine-readable JSON Build Plan / Lockfile")
   println("  cute plan-toml <toml-text>       Parse cute.toml text and emit JSON Build Plan")
   println("  cute verify-plan <plan-json>     Strictly validate a BuildPlan JSON lockfile")
+  println("  cute emit-exports <elf|macho> <policy>  Emit linker export list (none | napi-only)")
   println("")
   println("Built-in profiles: upstream-full, upstream-minimal, cute-minimal, cute-p1-minimal, cute-p1-libnode, cute-desktop, cute-emoon, cute-moonbit-minimal, cute-moonbit-libnode, cute-cli")
 }
@@ -76,6 +77,14 @@ fn cmd_inspect(profile_name : String) -> Unit {
           let mode = if res.static_lib { "libnode-static" } else if res.shared { "libnode" } else { "executable" }
           println("Profile: " + res.profile_name + " (" + res.target + ", " + mode + ")")
           println("Upstream: " + res.upstream_tag + " (" + res.upstream_commit + ")")
+          println(
+            "Link Policy: export_policy=" +
+            bp.export_policy +
+            " gc_sections=" +
+            bp.gc_sections.to_string() +
+            " lto=" +
+            bp.lto,
+          )
           println("Included (" + res.included.length().to_string() + "): " + res.included.join(", "))
           println("Excluded (" + res.excluded.length().to_string() + "): " + res.excluded.join(", "))
           if res.implicitly_excluded.length() > 0 {
@@ -150,6 +159,20 @@ fn cmd_verify_plan(plan_json : String) -> Unit {
 }
 
 ///|
+fn cmd_emit_exports(format : String, policy : String) -> Unit {
+  let res = match format {
+    "elf" => @plan.emit_elf_dynamic_list(policy)
+    "macho" => @plan.emit_macho_exported_symbols_list(policy)
+    other =>
+      Err("unknown export format '" + other + "' (expected \"elf\" or \"macho\")")
+  }
+  match res {
+    Ok(text) => println(text)
+    Err(msg) => fail_exit("Error: " + msg)
+  }
+}
+
+///|
 fn main {
   let args = @env.args()
   if args.length() < 2 {
@@ -193,6 +216,12 @@ fn main {
         cmd_verify_plan(args[2])
       } else {
         fail_exit("Usage: cute verify-plan <plan-json>")
+      }
+    "emit-exports" =>
+      if args.length() == 4 {
+        cmd_emit_exports(args[2], args[3])
+      } else {
+        fail_exit("Usage: cute emit-exports <elf|macho> <none|napi-only>")
       }
     other => fail_exit("Error: unknown command '" + other + "'")
   }

@@ -262,3 +262,65 @@ test "BuildPlan::from_json_string enforces strict lockfile schema and consistenc
     Err(errs) => assert_true(errs.join("\n").contains("libnode-static"))
   }
 }
+
+///|
+/// Verify Milestone 1 export_policy, gc_sections, lto, ELF/Mach-O export list
+/// generation, and compile/link flag lowering on cute-emoon & cute-moonbit-libnode.
+test "M1 export_policy, gc_sections, and ELF/Mach-O N-API export lists" {
+  let reg = @capability.v26_15_0_registry()
+  for name in ["cute-emoon", "cute-moonbit-libnode"] {
+    let prof = @plan.builtin_profile(name).unwrap()
+    let res = @resolver.resolve(reg, prof).unwrap()
+    let bp = @plan.build_plan(reg, res)
+    assert_eq(bp.export_policy, "napi-only")
+    assert_true(bp.gc_sections)
+    assert_eq(bp.lto, "none")
+    assert_eq(bp.compile_flags, ["-ffunction-sections", "-fdata-sections"])
+    assert_eq(bp.link_flags, [
+      "-Wl,--gc-sections",
+      "-Wl,--dynamic-list=nodecute-napi.dynamic-list",
+    ])
+    assert_eq(bp.verify_consistency(reg), Ok(()))
+  }
+
+  // Deterministic ELF dynamic-list & Mach-O exported_symbols_list
+  let elf = @plan.emit_elf_dynamic_list("napi-only").unwrap()
+  assert_true(elf.contains("napi_*;"))
+  assert_true(elf.contains("node_api_*;"))
+  assert_true(elf.contains("node_module_register;"))
+  assert_true(@plan.emit_elf_dynamic_list("full") is Err(_))
+
+  let macho = @plan.emit_macho_exported_symbols_list("napi-only").unwrap()
+  assert_true(macho.contains("_main"))
+  assert_true(macho.contains("_napi_*"))
+  assert_true(macho.contains("_node_api_*"))
+  assert_true(macho.contains("_node_module_register"))
+  assert_true(@plan.emit_macho_exported_symbols_list("full") is Err(_))
+
+  // Mach-O + thin LTO lowering via cute.toml
+  let darwin_toml =
+    #|[profile]
+    #|name = "cute-darwin-thin"
+    #|[upstream]
+    #|version = "v26.15.0"
+    #|commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    #|[target]
+    #|os = "darwin"
+    #|arch = "arm64"
+    #|[build]
+    #|mode = "libnode-static"
+    #|export_policy = "napi-only"
+    #|gc_sections = true
+    #|lto = "thin"
+  let darwin_bp = @plan.plan_from_toml(reg, darwin_toml, "darwin").unwrap()
+  assert_eq(darwin_bp.compile_flags, [
+    "-ffunction-sections", "-fdata-sections", "-flto=thin",
+  ])
+  assert_eq(darwin_bp.link_flags, [
+    "-Wl,-dead_strip",
+    "-Wl,-exported_symbols_list,nodecute-napi.exported-symbols",
+    "-flto=thin",
+  ])
+  assert_false(darwin_bp.configure_flags.contains("--enable-lto"))
+  assert_eq(darwin_bp.verify_consistency(reg), Ok(()))
+}

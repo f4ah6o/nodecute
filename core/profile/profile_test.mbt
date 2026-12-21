@@ -118,3 +118,44 @@ test "parse_toml supports libnode-static, build.intl, and [modules] replace" {
     #|intl = "small-icu"
   assert_true(@profile.parse_toml(bad_intl, "x") is Err(ConflictingBuildOptions(_)))
 }
+
+///|
+/// Verify export_policy, gc_sections, and string/bool lto modes parse and validate strictly.
+test "parse_toml supports export_policy, gc_sections, and string lto modes" {
+  let toml =
+    #|[profile]
+    #|name = "cute-m1"
+    #|[upstream]
+    #|version = "v26.15.0"
+    #|commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    #|[build]
+    #|mode = "libnode-static"
+    #|export_policy = "napi-only"
+    #|gc_sections = true
+    #|lto = "thin"
+  match @profile.parse_toml(toml, "fallback") {
+    Ok(p) => {
+      assert_eq(p.export_policy, "napi-only")
+      assert_true(p.gc_sections)
+      assert_eq(p.lto_mode, "thin")
+      assert_true(p.lto)
+    }
+    Err(e) => fail("unexpected parse error: " + e.message())
+  }
+
+  let bad_policy =
+    #|[upstream]
+    #|version = "v26.15.0"
+    #|commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    #|[build]
+    #|export_policy = "bogus"
+  assert_true(@profile.parse_toml(bad_policy, "x") is Err(InvalidValue(_, "export_policy", _)))
+
+  let bad_lto =
+    #|[upstream]
+    #|version = "v26.15.0"
+    #|commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    #|[build]
+    #|lto = "ultra"
+  assert_true(@profile.parse_toml(bad_lto, "x") is Err(InvalidValue(_, "lto", _)))
+}

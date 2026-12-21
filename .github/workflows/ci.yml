@@ -53,7 +53,11 @@ jobs:
           "$CUTE_BIN" plan cute-p1-libnode
           "$CUTE_BIN" plan cute-moonbit-minimal
           "$CUTE_BIN" plan cute-moonbit-libnode
+          "$CUTE_BIN" plan cute-emoon
+          "$CUTE_BIN" emit-exports elf napi-only | grep -q 'napi_\*;'
+          "$CUTE_BIN" emit-exports macho napi-only | grep -q '_node_module_register'
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-p1-libnode.toml)"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-emoon.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-minimal.toml)"
           node --check scripts/verify_runtime_plan.cjs

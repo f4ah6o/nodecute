@@ -35,6 +35,11 @@ pub(all) struct BuildPlan {
   included_capabilities : Array[String]
   excluded_capabilities : Array[String]
   implicitly_excluded_capabilities : Array[String]
+  export_policy : String
+  gc_sections : Bool
+  lto : String
+  compile_flags : Array[String]
+  link_flags : Array[String]
   strip_binary : Bool
 }
 
@@ -134,6 +139,8 @@ pub fn BuildPlan::verify_consistency(
     self.implicitly_excluded_capabilities, "implicitly_excluded_capabilities",
     errors,
   )
+  check_no_duplicates(self.compile_flags, "compile_flags", errors)
+  check_no_duplicates(self.link_flags, "link_flags", errors)
 
   for cap_id in self.included_capabilities {
     if self.excluded_capabilities.contains(cap_id) {
@@ -348,6 +355,47 @@ pub fn BuildPlan::verify_consistency(
         errors.push("build_mode 'executable' forbids --shared and --enable-static")
       }
     other => errors.push("unknown build_mode: " + other)
+  }
+
+  // 5b. Export policy, section GC, and LTO consistency.
+  match self.export_policy {
+    "none" | "napi-only" | "full" => ()
+    other => errors.push("unknown export_policy: " + other)
+  }
+  match self.lto {
+    "none" | "thin" | "full" => ()
+    other => errors.push("unknown lto mode: " + other)
+  }
+  let has_enable_lto = self.configure_flags.contains("--enable-lto")
+  if self.lto == "full" && !has_enable_lto {
+    errors.push("lto 'full' requires --enable-lto in configure_flags")
+  } else if self.lto != "full" && has_enable_lto {
+    errors.push("lto '" + self.lto + "' forbids --enable-lto in configure_flags")
+  }
+  let expected_compile = compute_compile_flags(self.gc_sections, self.lto)
+  if self.compile_flags != expected_compile {
+    errors.push(
+      "compile_flags mismatch: got [" +
+      self.compile_flags.join(", ") +
+      "], expected [" +
+      expected_compile.join(", ") +
+      "]",
+    )
+  }
+  let expected_link = compute_link_flags(
+    self.target,
+    self.export_policy,
+    self.gc_sections,
+    self.lto,
+  )
+  if self.link_flags != expected_link {
+    errors.push(
+      "link_flags mismatch: got [" +
+      self.link_flags.join(", ") +
+      "], expected [" +
+      expected_link.join(", ") +
+      "]",
+    )
   }
 
   // 6. MoonBit replacements must belong to included capabilities, match registry metadata,
@@ -584,7 +632,8 @@ pub fn BuildPlan::from_json_string(
     "lockfile_version", "profile", "target", "build_mode", "upstream_tag",
     "upstream_commit", "configure_flags", "patches", "js2c_excludes",
     "moonbit_replacements", "included_capabilities", "excluded_capabilities",
-    "implicitly_excluded_capabilities", "strip_binary",
+    "implicitly_excluded_capabilities", "export_policy", "gc_sections", "lto",
+    "compile_flags", "link_flags", "strip_binary",
   ]
   for entry in obj {
     if !allowed_keys.contains(entry.0) {
@@ -612,6 +661,11 @@ pub fn BuildPlan::from_json_string(
   let implicitly_excluded_capabilities = require_json_str_array(
     obj, "implicitly_excluded_capabilities", errors,
   )
+  let export_policy = require_json_string(obj, "export_policy", errors)
+  let gc_sections = require_json_bool(obj, "gc_sections", errors)
+  let lto = require_json_string(obj, "lto", errors)
+  let compile_flags = require_json_str_array(obj, "compile_flags", errors)
+  let link_flags = require_json_str_array(obj, "link_flags", errors)
   let strip_binary = require_json_bool(obj, "strip_binary", errors)
 
   if !errors.is_empty() {
@@ -632,6 +686,11 @@ pub fn BuildPlan::from_json_string(
     included_capabilities,
     excluded_capabilities,
     implicitly_excluded_capabilities,
+    export_policy,
+    gc_sections,
+    lto,
+    compile_flags,
+    link_flags,
     strip_binary,
   }
   match bp.verify_consistency(reg) {
@@ -718,7 +777,7 @@ pub fn build_plan(
       push_unique(flags, "--with-intl=" + resolved.intl_mode)
     }
   }
-  if resolved.lto {
+  if resolved.lto_mode == "full" {
     push_unique(flags, "--enable-lto")
   }
   flags.sort_by(fn(a, b) { a.lexical_compare(b) })
@@ -731,6 +790,16 @@ pub fn build_plan(
   } else {
     "executable"
   }
+  let compile_flags = compute_compile_flags(
+    resolved.gc_sections,
+    resolved.lto_mode,
+  )
+  let link_flags = compute_link_flags(
+    resolved.target,
+    resolved.export_policy,
+    resolved.gc_sections,
+    resolved.lto_mode,
+  )
   {
     lockfile_version: 1,
     profile_name: resolved.profile_name,
@@ -745,6 +814,11 @@ pub fn build_plan(
     included_capabilities: resolved.included,
     excluded_capabilities: resolved.excluded,
     implicitly_excluded_capabilities: resolved.implicitly_excluded,
+    export_policy: resolved.export_policy,
+    gc_sections: resolved.gc_sections,
+    lto: resolved.lto_mode,
+    compile_flags,
+    link_flags,
     strip_binary: resolved.strip,
   }
 }
@@ -833,6 +907,11 @@ pub fn BuildPlan::to_json_string(self : BuildPlan) -> String {
     "implicitly_excluded_capabilities": json_str_array(
       self.implicitly_excluded_capabilities,
     ),
+    "export_policy": Json::string(self.export_policy),
+    "gc_sections": Json::boolean(self.gc_sections),
+    "lto": Json::string(self.lto),
+    "compile_flags": json_str_array(self.compile_flags),
+    "link_flags": json_str_array(self.link_flags),
     "strip_binary": Json::boolean(self.strip_binary),
   }
   Json::object(obj).stringify(indent=2)
@@ -852,6 +931,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: false,
         target: "linux-amd64",
         apply_js2c_excludes: false,
@@ -869,6 +951,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: false,
@@ -886,6 +971,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: false,
@@ -904,6 +992,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -922,6 +1013,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -939,6 +1033,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: true,
+        lto_mode: "full",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -955,6 +1052,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: true,
+        lto_mode: "full",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -975,6 +1075,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: true,
         intl_mode: "small-icu",
         lto: false,
+        lto_mode: "none",
+        export_policy: "napi-only",
+        gc_sections: true,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -993,6 +1096,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -1013,6 +1119,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: true,
         intl_mode: "small-icu",
         lto: false,
+        lto_mode: "none",
+        export_policy: "napi-only",
+        gc_sections: true,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,

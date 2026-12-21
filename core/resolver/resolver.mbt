@@ -9,6 +9,9 @@ pub(all) struct ProfileSpec {
   static_lib : Bool
   intl_mode : String
   lto : Bool
+  lto_mode : String
+  export_policy : String
+  gc_sections : Bool
   strip : Bool
   target : String
   apply_js2c_excludes : Bool
@@ -29,6 +32,9 @@ pub(all) struct ResolvedPlan {
   static_lib : Bool
   intl_mode : String
   lto : Bool
+  lto_mode : String
+  export_policy : String
+  gc_sections : Bool
   strip : Bool
   apply_js2c_excludes : Bool
 }
@@ -41,6 +47,7 @@ pub(all) enum ResolveError {
   ExcludeConflict(String, String, Array[String])
   SharedFlagConflict(String, String, String)
   IntlModeConflict(String)
+  InvalidLinkOption(String)
   UnverifiedRemoval(String)
   UnknownReplaceModule(String)
   ReplaceExcludedConflict(String, String)
@@ -258,6 +265,44 @@ pub fn resolve(
   }
   included.sort_by(fn(a, b) { a.lexical_compare(b) })
 
+  let effective_export_policy = if profile.export_policy == "" {
+    "full"
+  } else {
+    profile.export_policy
+  }
+  match effective_export_policy {
+    "none" | "napi-only" | "full" => ()
+    other =>
+      return Err(
+        InvalidLinkOption(
+          "invalid export_policy '" +
+          other +
+          "' (expected \"none\", \"napi-only\", or \"full\")",
+        ),
+      )
+  }
+
+  let effective_lto_mode = if profile.lto_mode == "" {
+    if profile.lto {
+      "full"
+    } else {
+      "none"
+    }
+  } else {
+    profile.lto_mode
+  }
+  match effective_lto_mode {
+    "none" | "thin" | "full" => ()
+    other =>
+      return Err(
+        InvalidLinkOption(
+          "invalid lto mode '" +
+          other +
+          "' (expected \"none\", \"thin\", or \"full\")",
+        ),
+      )
+  }
+
   Ok({
     profile_name: profile.name,
     upstream_tag: reg.upstream_tag,
@@ -270,7 +315,10 @@ pub fn resolve(
     shared: profile.shared,
     static_lib: profile.static_lib,
     intl_mode: profile.intl_mode,
-    lto: profile.lto,
+    lto: effective_lto_mode != "none",
+    lto_mode: effective_lto_mode,
+    export_policy: effective_export_policy,
+    gc_sections: profile.gc_sections,
     strip: profile.strip,
     apply_js2c_excludes: profile.apply_js2c_excludes,
   })
@@ -292,6 +340,7 @@ pub fn ResolveError::message(self : ResolveError) -> String {
       affected +
       "'"
     IntlModeConflict(msg) => "intl mode conflict: " + msg
+    InvalidLinkOption(msg) => "invalid link option: " + msg
     UnverifiedRemoval(id) =>
       "cannot exclude unverified capability '" + id + "' (physical elimination not yet verified)"
     UnknownReplaceModule(id) =>

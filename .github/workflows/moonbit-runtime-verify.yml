@@ -126,6 +126,17 @@ jobs:
           print(' '.join(plan['configure_flags']))
           PY
           )
+          EXTRA_CFLAGS=$(python3 - << 'PY'
+          import json
+          plan = json.load(open('/tmp/nodecute-artifacts/build-plan.json'))
+          print(' '.join(plan.get('compile_flags', [])))
+          PY
+          )
+          if [ -n "$EXTRA_CFLAGS" ]; then
+            export CFLAGS="${CFLAGS:-} $EXTRA_CFLAGS"
+            export CXXFLAGS="${CXXFLAGS:-} $EXTRA_CFLAGS"
+            echo "Applied BuildPlan compile_flags: $EXTRA_CFLAGS"
+          fi
 
           T0=$(date +%s)
           python3 ./configure.py --ninja \
@@ -196,12 +207,15 @@ jobs:
 
             # 2. Stage standalone static SDK (materializing GNU thin archives into self-contained .a) + sdk-manifest.json
             NODE_ABI=$(node -p 'process.versions.modules')
+            CUTE_BIN=$(find "$GITHUB_WORKSPACE/_build/native/debug/build/cmd/cute" -maxdepth 1 -type f -executable | head -n 1)
+            "$CUTE_BIN" emit-exports elf napi-only > /tmp/nodecute-artifacts/nodecute-napi.dynamic-list
             node "$GITHUB_WORKSPACE/scripts/generate_sdk_manifest.cjs" \
               --plan /tmp/nodecute-artifacts/build-plan.json \
               --node-src /tmp/node-src \
               --ninja-inputs /tmp/nodecute-artifacts/embedtest-inputs.txt \
               --ninja-link-cmd /tmp/nodecute-artifacts/embedtest-link-cmd.txt \
               --sdk-out /tmp/nodecute-sdk \
+              --export-list /tmp/nodecute-artifacts/nodecute-napi.dynamic-list \
               --abi "$NODE_ABI"
             cp /tmp/nodecute-sdk/sdk-manifest.json /tmp/nodecute-artifacts/sdk-manifest-${{ matrix.name }}.json
             STAGED_LIBNODE_A="/tmp/nodecute-sdk/lib/libnode.a"
@@ -210,6 +224,7 @@ jobs:
             ls -lh "$STAGED_LIBNODE_A" /tmp/nodecute-sdk/lib/libnode_base.a out/Release/embedtest
 
             # 3. Link, boot, and verify an empty external C++ consumer project purely against /tmp/nodecute-sdk
+            #    and run an A/B link size comparison: -rdynamic baseline vs --gc-sections + --dynamic-list (napi-only).
             rm -rf /tmp/nodecute-ext-consumer
             mkdir -p /tmp/nodecute-ext-consumer
             cat << 'CPP' > /tmp/nodecute-ext-consumer/main.cc
@@ -218,7 +233,7 @@ jobs:
             return node::Start(argc, argv);
           }
           CPP
-            g++ -std=c++20 -O2 -pthread -I/tmp/nodecute-sdk/include \
+            g++ -std=c++20 -O2 -pthread -ffunction-sections -fdata-sections -I/tmp/nodecute-sdk/include \
               -c /tmp/nodecute-ext-consumer/main.cc -o /tmp/nodecute-ext-consumer/main.o
             LINK_ARGS=$(python3 - << 'PY'
           import json
@@ -228,14 +243,33 @@ jobs:
           print(' '.join(['-Wl,--start-group'] + archives + ['-Wl,--end-group'] + syslibs))
           PY
             )
+            # Baseline A: -rdynamic (no --gc-sections, exports every C++ symbol)
             g++ -pthread -rdynamic /tmp/nodecute-ext-consumer/main.o \
+              $LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer-rdynamic
+            cp /tmp/nodecute-ext-consumer/consumer-rdynamic /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped
+            strip --strip-unneeded /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped
+
+            # Optimized B: --gc-sections + --dynamic-list=nodecute-napi.dynamic-list (napi-only)
+            g++ -pthread -Wl,--gc-sections -Wl,--dynamic-list=/tmp/nodecute-sdk/lib/nodecute-napi.dynamic-list \
+              /tmp/nodecute-ext-consumer/main.o \
               $LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer
+            cp /tmp/nodecute-ext-consumer/consumer /tmp/nodecute-ext-consumer/consumer.stripped
+            strip --strip-unneeded /tmp/nodecute-ext-consumer/consumer.stripped
+
+            # Verify N-API symbols remain dynamically exported in optimized binary
+            nm -D --defined-only /tmp/nodecute-ext-consumer/consumer | grep -q ' node_module_register$'
+            nm -D --defined-only /tmp/nodecute-ext-consumer/consumer | grep -q ' napi_create_object$'
+            DYNSYM_BASE=$(nm -D --defined-only /tmp/nodecute-ext-consumer/consumer-rdynamic | wc -l)
+            DYNSYM_OPT=$(nm -D --defined-only /tmp/nodecute-ext-consumer/consumer | wc -l)
+            echo "A/B dynamic symbols: rdynamic=$DYNSYM_BASE vs napi-only+gc=$DYNSYM_OPT"
+            ls -lh /tmp/nodecute-ext-consumer/consumer-rdynamic /tmp/nodecute-ext-consumer/consumer \
+              /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped /tmp/nodecute-ext-consumer/consumer.stripped
 
             EXT_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const p=require('node:path'),q=require('node:querystring'),u=require('node:punycode'),s=require('node:string_decoder'); console.log(JSON.stringify({v:process.version,p:p.posix.join('/a','b'),q:q.escape('日本語'),u:u.toASCII('日本語.jp'),s:new s.StringDecoder('utf8').end(Buffer.from('ok'))}));")
             echo "External consumer output: $EXT_OUT"
-            python3 - "$EXT_OUT" "${{ matrix.name }}" << 'PY'
+            python3 - "$EXT_OUT" "${{ matrix.name }}" "$DYNSYM_BASE" "$DYNSYM_OPT" << 'PY'
           import hashlib, json, os, platform, sys
-          out_raw, name = sys.argv[1], sys.argv[2]
+          out_raw, name, dynsym_base, dynsym_opt = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
           data = json.loads(out_raw)
           assert data['v'] == 'v26.15.0', data
           assert data['p'] == '/a/b', data
@@ -245,7 +279,24 @@ jobs:
           manifest_sha = hashlib.sha256(open('/tmp/nodecute-sdk/sdk-manifest.json', 'rb').read()).hexdigest()
           bin_bytes = open('/tmp/nodecute-ext-consumer/consumer', 'rb').read()
           bin_sha = hashlib.sha256(bin_bytes).hexdigest()
+          base_bytes = os.path.getsize('/tmp/nodecute-ext-consumer/consumer-rdynamic')
+          base_stripped = os.path.getsize('/tmp/nodecute-ext-consumer/consumer-rdynamic.stripped')
+          opt_stripped = os.path.getsize('/tmp/nodecute-ext-consumer/consumer.stripped')
           arch = 'arm64' if platform.machine() in ('arm64', 'aarch64') else 'x64'
+          ab = {
+              'profile': name,
+              'baseline_rdynamic_bytes': base_bytes,
+              'optimized_napi_gc_bytes': len(bin_bytes),
+              'saved_unstripped_bytes': base_bytes - len(bin_bytes),
+              'baseline_rdynamic_stripped_bytes': base_stripped,
+              'optimized_napi_gc_stripped_bytes': opt_stripped,
+              'saved_stripped_bytes': base_stripped - opt_stripped,
+              'dynsym_rdynamic_count': dynsym_base,
+              'dynsym_napi_gc_count': dynsym_opt,
+          }
+          with open(f'/tmp/nodecute-artifacts/link-size-ab-{name}.json', 'w') as f:
+              json.dump(ab, f, indent=2)
+          print('A/B link size summary:', json.dumps(ab))
           res = {
               'sdk_manifest_sha256': manifest_sha,
               'binary_sha256': bin_sha,
@@ -259,6 +310,7 @@ jobs:
               'target_arch': arch,
               'profile': name,
               'node_version': data['v'],
+              'link_ab': ab,
           }
           with open(f'/tmp/nodecute-artifacts/external-consumer-result-{name}.json', 'w') as f:
               json.dump(res, f, indent=2)

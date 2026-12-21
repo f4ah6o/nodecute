@@ -79,6 +79,11 @@ const REQUIRED_PLAN_KEYS = [
   'included_capabilities',
   'excluded_capabilities',
   'implicitly_excluded_capabilities',
+  'export_policy',
+  'gc_sections',
+  'lto',
+  'compile_flags',
+  'link_flags',
   'strip_binary',
 ];
 
@@ -339,6 +344,15 @@ function validateBuildPlan(plan) {
   if (typeof plan.strip_binary !== 'boolean') {
     errors.push("field 'strip_binary' must be a boolean");
   }
+  if (!['none', 'napi-only', 'full'].includes(plan.export_policy)) {
+    errors.push(`unknown export_policy '${plan.export_policy}'`);
+  }
+  if (typeof plan.gc_sections !== 'boolean') {
+    errors.push("field 'gc_sections' must be a boolean");
+  }
+  if (!['none', 'thin', 'full'].includes(plan.lto)) {
+    errors.push(`unknown lto mode '${plan.lto}'`);
+  }
 
   const configureFlags = validateStringArray(plan.configure_flags, 'configure_flags', errors);
   const patches = validateStringArray(plan.patches, 'patches', errors);
@@ -350,6 +364,8 @@ function validateBuildPlan(plan) {
     'implicitly_excluded_capabilities',
     errors,
   );
+  validateStringArray(plan.compile_flags, 'compile_flags', errors);
+  validateStringArray(plan.link_flags, 'link_flags', errors);
 
   // Validate moonbit_replacements array
   const replacements = Array.isArray(plan.moonbit_replacements) ? plan.moonbit_replacements : null;

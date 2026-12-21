@@ -50,6 +50,8 @@ replace = [
 [build]
 mode = "libnode-static"
 intl = "small-icu"
-lto = false
+export_policy = "napi-only"
+gc_sections = true
+lto = "none"
 strip = true
 js2c_prune = true

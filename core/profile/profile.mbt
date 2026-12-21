@@ -15,6 +15,9 @@ pub(all) struct CuteProfile {
   static_lib : Bool
   intl_mode : String
   lto : Bool
+  lto_mode : String
+  export_policy : String
+  gc_sections : Bool
   strip : Bool
   apply_js2c_excludes : Bool
 }
@@ -257,7 +260,9 @@ pub fn parse_toml(
   let mut mode_opt : String? = None
   let mut shared_opt : Bool? = None
   let mut intl_mode = ""
-  let mut lto = false
+  let mut lto_mode = "none"
+  let mut export_policy = "full"
+  let mut gc_sections = false
   let mut strip = true
   let mut apply_js2c_excludes = true
 
@@ -389,7 +394,40 @@ pub fn parse_toml(
         }
       ("build", "lto") =>
         match parse_bool(val) {
-          Some(b) => lto = b
+          Some(true) => lto_mode = "full"
+          Some(false) => lto_mode = "none"
+          None =>
+            match parse_quoted_string(val) {
+              Some("none") => lto_mode = "none"
+              Some("thin") => lto_mode = "thin"
+              Some("full") => lto_mode = "full"
+              _ =>
+                return Err(
+                  InvalidValue(
+                    line_num,
+                    key,
+                    "expected true, false, \"none\", \"thin\", or \"full\"",
+                  ),
+                )
+            }
+        }
+      ("build", "export_policy") =>
+        match parse_quoted_string(val) {
+          Some("none") => export_policy = "none"
+          Some("napi-only") => export_policy = "napi-only"
+          Some("full") => export_policy = "full"
+          _ =>
+            return Err(
+              InvalidValue(
+                line_num,
+                key,
+                "expected \"none\", \"napi-only\", or \"full\"",
+              ),
+            )
+        }
+      ("build", "gc_sections") =>
+        match parse_bool(val) {
+          Some(b) => gc_sections = b
           None => return Err(InvalidValue(line_num, key, "expected true or false"))
         }
       ("build", "strip") =>
@@ -455,7 +493,10 @@ pub fn parse_toml(
     shared,
     static_lib,
     intl_mode,
-    lto,
+    lto: lto_mode != "none",
+    lto_mode,
+    export_policy,
+    gc_sections,
     strip,
     apply_js2c_excludes,
   })
@@ -477,6 +518,9 @@ pub fn CuteProfile::to_spec(self : CuteProfile) -> @resolver.ProfileSpec {
     static_lib: self.static_lib,
     intl_mode: self.intl_mode,
     lto: self.lto,
+    lto_mode: self.lto_mode,
+    export_policy: self.export_policy,
+    gc_sections: self.gc_sections,
     strip: self.strip,
     target: self.target_triple(),
     apply_js2c_excludes: self.apply_js2c_excludes,
