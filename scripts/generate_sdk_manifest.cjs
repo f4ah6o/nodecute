@@ -7,9 +7,80 @@
  * can compile, link, boot, and verify without touching the Node.js source tree.
  */
 
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+
+function readArchiveMagic(filePath) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const hdr = Buffer.alloc(8);
+    const n = fs.readSync(fd, hdr, 0, 8, 0);
+    return n === 8 ? hdr.toString('ascii') : '';
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function isThinArchive(filePath) {
+  return readArchiveMagic(filePath) === '!<thin>\n';
+}
+
+function hasRegularArchiveMagic(filePath) {
+  return readArchiveMagic(filePath) === '!<arch>\n';
+}
+
+/**
+ * Copy a regular static archive directly, or materialize a GNU thin archive
+ * (`!<thin>\n`) into a self-contained regular (`!<arch>\n`) archive so the
+ * staged SDK can be linked outside the Node.js build tree.
+ */
+function stageArchive(absSrc, absDst) {
+  if (!isThinArchive(absSrc)) {
+    fs.copyFileSync(absSrc, absDst);
+    if (!hasRegularArchiveMagic(absDst)) {
+      throw new Error(`staged archive is not a valid ar archive: ${absDst}`);
+    }
+    return false;
+  }
+
+  const listOut = execFileSync('ar', ['t', absSrc], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const srcDir = path.dirname(absSrc);
+  const members = listOut
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((m) => {
+      if (fs.existsSync(m)) return m;
+      const resolved = path.resolve(srcDir, m);
+      if (fs.existsSync(resolved)) return resolved;
+      throw new Error(`thin archive member not found for ${absSrc}: ${m}`);
+    });
+
+  fs.rmSync(absDst, { force: true });
+  if (members.length === 0) {
+    execFileSync('ar', ['rcsD', absDst]);
+  } else {
+    const rspPath = absDst + '.rsp';
+    fs.writeFileSync(rspPath, members.join('\n') + '\n', 'utf8');
+    try {
+      execFileSync('ar', ['qcsD', absDst, '@' + rspPath], {
+        maxBuffer: 64 * 1024 * 1024,
+      });
+    } finally {
+      fs.rmSync(rspPath, { force: true });
+    }
+  }
+
+  if (!hasRegularArchiveMagic(absDst)) {
+    throw new Error(`materialized archive does not have !<arch> header: ${absDst}`);
+  }
+  return true;
+}
 
 function sha256File(filePath) {
   const buf = fs.readFileSync(filePath);
@@ -122,6 +193,7 @@ function main() {
   const archiveMapping = [];
   const linkOrder = [];
   const usedNames = new Map();
+  let materializedThinCount = 0;
 
   for (const rel of linkOrdered) {
     const absSrc = path.join(outRelease, rel);
@@ -134,7 +206,9 @@ function main() {
     const stagedName = count === 0 ? base : `${rel.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     const relOut = path.posix.join('lib', stagedName);
     const absDst = path.join(opts.sdkOut, relOut);
-    fs.copyFileSync(absSrc, absDst);
+    if (stageArchive(absSrc, absDst)) {
+      materializedThinCount += 1;
+    }
     const { sha256, bytes } = sha256File(absDst);
     archives.push({
       logical_name: base,
@@ -195,7 +269,7 @@ function main() {
   const manifestPath = path.join(opts.sdkOut, 'sdk-manifest.json');
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   console.log(
-    `[nodecute-sdk] staged ${archives.length} archives + ${headers.length} key headers -> ${manifestPath}`,
+    `[nodecute-sdk] staged ${archives.length} archives (${materializedThinCount} thin materialized) + ${headers.length} key headers -> ${manifestPath}`,
   );
 }
 
@@ -207,3 +281,9 @@ if (require.main === module) {
     process.exit(1);
   }
 }
+
+module.exports = {
+  isThinArchive,
+  hasRegularArchiveMagic,
+  stageArchive,
+};

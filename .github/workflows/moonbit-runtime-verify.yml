@@ -194,7 +194,7 @@ jobs:
             sha256sum "$LIBNODE_A" out/Release/embedtest > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
             ls -lh "$LIBNODE_A" out/Release/embedtest
 
-            # 2. Stage standalone static SDK + sdk-manifest.json
+            # 2. Stage standalone static SDK (materializing GNU thin archives into self-contained .a) + sdk-manifest.json
             NODE_ABI=$(node -p 'process.versions.modules')
             node "$GITHUB_WORKSPACE/scripts/generate_sdk_manifest.cjs" \
               --plan /tmp/nodecute-artifacts/build-plan.json \
@@ -204,6 +204,10 @@ jobs:
               --sdk-out /tmp/nodecute-sdk \
               --abi "$NODE_ABI"
             cp /tmp/nodecute-sdk/sdk-manifest.json /tmp/nodecute-artifacts/sdk-manifest-${{ matrix.name }}.json
+            STAGED_LIBNODE_A="/tmp/nodecute-sdk/lib/libnode.a"
+            test -s "$STAGED_LIBNODE_A"
+            sha256sum "$STAGED_LIBNODE_A" /tmp/nodecute-sdk/lib/libnode_base.a out/Release/embedtest > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
+            ls -lh "$STAGED_LIBNODE_A" /tmp/nodecute-sdk/lib/libnode_base.a out/Release/embedtest
 
             # 3. Link, boot, and verify an empty external C++ consumer project purely against /tmp/nodecute-sdk
             rm -rf /tmp/nodecute-ext-consumer
@@ -261,7 +265,7 @@ jobs:
           PY
 
             # 4. Run embedtest separately for full BuildPlan + 5-section differential verification
-            EMBED_JS=$(python3 - "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" "$LIBNODE_A" "${{ matrix.name }}" "${{ github.sha }}" "$PR_HEAD_SHA" "${{ github.run_id }}" "${{ github.run_attempt }}" << 'PY'
+            EMBED_JS=$(python3 - "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" "$STAGED_LIBNODE_A" "${{ matrix.name }}" "${{ github.sha }}" "$PR_HEAD_SHA" "${{ github.run_id }}" "${{ github.run_attempt }}" << 'PY'
           import json, os, sys
           script_path, libnode_a, name, sha, pr_sha, run_id, run_attempt = (
               sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
