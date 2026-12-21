@@ -218,17 +218,26 @@ jobs:
           node_metrics = measure_binary(node_bin, "node")
           libnode_metrics = measure_binary(libnode_so, "libnode") if libnode_so else None
 
-          # Physical elimination checks
+          # Physical elimination checks (fail loudly if any verification input is missing/unverifiable)
           js2c_cc = out_dir / "gen" / "node_javascript.cc"
-          js2c_bytes = js2c_cc.stat().st_size if js2c_cc.exists() else -1
-          js2c_text = js2c_cc.read_text(errors="ignore") if js2c_cc.exists() else ""
+          if not js2c_cc.is_file() or js2c_cc.stat().st_size == 0:
+              raise RuntimeError(f"Expected non-empty generated js2c output at {js2c_cc}")
+          js2c_bytes = js2c_cc.stat().st_size
+          js2c_text = js2c_cc.read_text(encoding="utf-8", errors="ignore")
+          if "fs_raw" not in js2c_text:
+              raise RuntimeError(f"Sanity check failed: expected 'fs_raw' in {js2c_cc}")
 
           hidden_js_checks = {}
           for mod_id in ["wasi", "sqlite", "ffi", "inspector", "crypto", "tls", "https", "http2"]:
               present = re.search(rf"\b{re.escape(mod_id)}_raw\b", js2c_text) is not None
               hidden_js_checks[mod_id] = present
 
-          obj_files = [str(p.relative_to(out_dir)) for p in (out_dir / "obj").rglob("*.o")]
+          obj_dir = out_dir / "obj"
+          if not obj_dir.is_dir():
+              raise RuntimeError(f"Expected object directory at {obj_dir}")
+          obj_files = [str(p.relative_to(out_dir)) for p in obj_dir.rglob("*.o")]
+          if len(obj_files) == 0:
+              raise RuntimeError(f"No compiled .o files found under {obj_dir}; cannot verify object elimination")
           obj_counts = {
               "node_wasi": sum(1 for o in obj_files if "node_wasi" in o),
               "uvwasi": sum(1 for o in obj_files if "uvwasi" in o),
@@ -236,15 +245,24 @@ jobs:
               "zstd": sum(1 for o in obj_files if "/zstd/" in o or "zstd." in o),
           }
 
-          nm_out = run_cmd(["nm", "-C", str(primary_artifact)], check=False).stdout
+          nm_res = run_cmd(["nm", "-C", str(primary_artifact)], check=True)
+          nm_lines = nm_res.stdout.splitlines()
+          if len(nm_lines) < 100 or not any("node::" in l for l in nm_lines):
+              raise RuntimeError(
+                  f"Unusable nm output for {primary_artifact} ({len(nm_lines)} lines); cannot verify symbol elimination"
+              )
           nm_counts = {
-              "wasi": sum(1 for l in nm_out.splitlines() if "uvwasi" in l or "node::wasi::" in l),
-              "brotli": sum(1 for l in nm_out.splitlines() if "BrotliEncoder" in l or "BrotliDecoder" in l),
-              "zstd": sum(1 for l in nm_out.splitlines() if "ZSTD_compressStream" in l or "ZSTD_decompressStream" in l or "ZSTD_createCCtx" in l),
+              "wasi": sum(1 for l in nm_lines if "uvwasi" in l or "node::wasi::" in l),
+              "brotli": sum(1 for l in nm_lines if "BrotliEncoder" in l or "BrotliDecoder" in l),
+              "zstd": sum(1 for l in nm_lines if "ZSTD_compressStream" in l or "ZSTD_decompressStream" in l or "ZSTD_createCCtx" in l),
           }
 
           map_file = out_dir / "node.map"
-          map_text = map_file.read_text(errors="ignore") if map_file.exists() else ""
+          if not map_file.is_file() or map_file.stat().st_size == 0:
+              raise RuntimeError(f"Expected non-empty linker map at {map_file}")
+          map_text = map_file.read_text(encoding="utf-8", errors="ignore")
+          if ".text" not in map_text:
+              raise RuntimeError(f"Sanity check failed: linker map {map_file} does not contain '.text'")
           map_counts = {
               "uvwasi": map_text.count("uvwasi"),
               "brotli": map_text.count("deps/brotli") + map_text.count("libbrotli"),
@@ -402,6 +420,7 @@ jobs:
               assert obj_counts["node_wasi"] == 0 and obj_counts["uvwasi"] == 0
               assert obj_counts["brotli"] == 0 and obj_counts["zstd"] == 0
               assert nm_counts["wasi"] == 0 and nm_counts["brotli"] == 0 and nm_counts["zstd"] == 0
+              assert map_counts["uvwasi"] == 0 and map_counts["brotli"] == 0 and map_counts["zstd"] == 0
               for mod_id, present in hidden_js_checks.items():
                   assert not present, f"Hidden JS module '{mod_id}' still embedded in node_javascript.cc!"
 

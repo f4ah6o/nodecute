@@ -1,5 +1,5 @@
 diff --git a/configure.py b/configure.py
-index 9451953..f391df7 100644
+index 9451953..1c34abd 100644
 --- a/configure.py
 +++ b/configure.py
 @@ -1145,6 +1145,12 @@ parser.add_argument('--without-zstd',
@@ -10,27 +10,43 @@ index 9451953..f391df7 100644
 +    action='store',
 +    dest='js2c_override_file',
 +    default=None,
-+    help='optional newline-separated lib/<mod>.js=<replacement_path> map to replace built-in JS modules in libnode')
++    help='optional newline-separated lib/<mod>.js=<replacement_path> map for non-destructive js2c overrides')
 +
  parser.add_argument('--experimental-quic',
      action='store_true',
      dest='experimental_quic',
-@@ -2037,6 +2043,49 @@ def configure_js2c_excludes(o):
+@@ -2037,6 +2043,75 @@ def configure_js2c_excludes(o):
    else:
      o['variables']['node_js2c_exclude_file'] = ''
  
 +def configure_js2c_overrides(o):
++  override_record = 'node_js2c_overrides.txt'
 +  if not options.js2c_override_file:
 +    o['variables']['node_js2c_override_file'] = ''
++    o['variables']['node_js2c_override_sources'] = []
++    if os.path.exists(override_record):
++      os.remove(override_record)
 +    return
-+  excludes_set = set()
++
++  excludes = []
 +  exclude_path = o['variables'].get('node_js2c_exclude_file', '')
 +  if exclude_path and os.path.exists(exclude_path):
 +    with open(exclude_path, 'r', encoding='utf-8') as ef:
 +      for raw in ef:
 +        line = raw.strip()
 +        if line and not line.startswith('#'):
-+          excludes_set.add(line)
++          excludes.append(line)
++
++  def is_excluded(path):
++    for ex in excludes:
++      if ex.endswith('/'):
++        if path.startswith(ex):
++          return True
++      elif path == ex:
++        return True
++    return False
++
++  seen_targets = set()
 +  overrides = []
 +  with open(options.js2c_override_file, 'r', encoding='utf-8') as f:
 +    for raw in f:
@@ -44,28 +60,38 @@ index 9451953..f391df7 100644
 +      src_path = src_path.strip()
 +      if not target_rel.startswith('lib/') or not target_rel.endswith('.js'):
 +        error('--js2c-override-file: invalid target path: ' + target_rel)
-+      if target_rel in excludes_set:
++      if target_rel in seen_targets:
++        error('--js2c-override-file: duplicate target path: ' + target_rel)
++      if is_excluded(target_rel):
 +        error('--js2c-override-file: target is excluded by js2c_excludes: ' + target_rel)
-+      if not os.path.isfile(src_path):
++      if not os.path.isfile(target_rel):
++        error('--js2c-override-file: upstream target file not found: ' + target_rel)
++      src_abs = os.path.abspath(src_path)
++      if not os.path.isfile(src_abs):
 +        error('--js2c-override-file: replacement file not found: ' + src_path)
-+      backup_path = os.path.join('out', 'nodecute_orig', target_rel)
-+      if os.path.isfile(target_rel) and not os.path.exists(backup_path):
-+        os.makedirs(os.path.dirname(backup_path), exist_ok=True)
-+        shutil.copyfile(target_rel, backup_path)
-+      shutil.copyfile(src_path, target_rel)
-+      if target_rel not in o['variables']['node_library_files']:
-+        o['variables']['node_library_files'].append(target_rel)
-+      overrides.append((target_rel, src_path))
-+  override_record = 'node_js2c_overrides.txt'
++      seen_targets.add(target_rel)
++      overrides.append((target_rel, src_abs))
++
++  overrides.sort()
++  if not overrides:
++    o['variables']['node_js2c_override_file'] = ''
++    o['variables']['node_js2c_override_sources'] = []
++    if os.path.exists(override_record):
++      os.remove(override_record)
++    return
++
++  # Why not copy over lib/*.js: keep upstream sources untouched so
++  # reconfiguring A->B->A never leaves mutated files in lib/.
 +  with open(override_record, 'w', encoding='utf-8') as rf:
-+    for target_rel, src_path in sorted(overrides):
-+      rf.write(target_rel + '=' + src_path + '\n')
++    for target_rel, src_abs in overrides:
++      rf.write(target_rel + '=' + src_abs + '\n')
 +  o['variables']['node_js2c_override_file'] = override_record
++  o['variables']['node_js2c_override_sources'] = [src_abs for _, src_abs in overrides]
 +
  def configure_node_cctest_sources(o):
    o['variables']['node_cctest_sources'] = [] + \
      SearchFiles('test/cctest', 'cc') + \
-@@ -3205,6 +3254,7 @@ configure_intl(output)
+@@ -3205,6 +3280,7 @@ configure_intl(output)
  configure_static(output)
  configure_inspector(output)
  configure_js2c_excludes(output)
@@ -73,3 +99,159 @@ index 9451953..f391df7 100644
  configure_section_file(output)
  
  # remove builtins that have been disabled
+diff --git a/node.gyp b/node.gyp
+index 2d46c16..c5c1b1a 100644
+--- a/node.gyp
++++ b/node.gyp
+@@ -50,6 +50,8 @@
+     'node_use_brotli%': 'true',
+     'node_use_zstd%': 'true',
+     'node_js2c_exclude_file%': '',
++    'node_js2c_override_file%': '',
++    'node_js2c_override_sources%': [],
+     'node_use_ffi%': 'false',
+     'node_use_v8_platform%': 'true',
+     'node_enable_v8_vtunejit%': 'false',
+@@ -1096,6 +1098,16 @@
+                 '<(node_js2c_exclude_file)',
+               ],
+             }],
++            [ 'node_js2c_override_file!=""', {
++              'inputs': [
++                '<(node_js2c_override_file)',
++                '<@(node_js2c_override_sources)',
++              ],
++              'action': [
++                '--override-file',
++                '<(node_js2c_override_file)',
++              ],
++            }],
+           ],
+           'outputs': [
+             '<(SHARED_INTERMEDIATE_DIR)/node_javascript.cc',
+diff --git a/tools/js2c.cc b/tools/js2c.cc
+index 356c100..908a1af 100644
+--- a/tools/js2c.cc
++++ b/tools/js2c.cc
+@@ -671,17 +671,23 @@ Fragment GetDefinition(const std::string& var, const std::vector<char>& code) {
+ }
+ 
+ int AddModule(const std::string& filename,
++              const std::map<std::string, std::string>& override_files,
+               Fragments* definitions,
+               Fragments* initializers,
+               Fragments* registrations) {
+-  Debug("AddModule %s start\n", filename.c_str());
++  auto ov_it = override_files.find(filename);
++  const std::string& source_path =
++      (ov_it != override_files.end()) ? ov_it->second : filename;
++  Debug("AddModule %s (source: %s) start\n",
++        filename.c_str(),
++        source_path.c_str());
+ 
+   int error = 0;
+-  size_t file_size = GetFileSize(filename, &error);
++  size_t file_size = GetFileSize(source_path, &error);
+   if (error != 0) {
+     return error;
+   }
+-  std::vector<char> code = ReadFileSync(filename.c_str(), file_size, &error);
++  std::vector<char> code = ReadFileSync(source_path.c_str(), file_size, &error);
+   if (error != 0) {
+     return error;
+   }
+@@ -827,6 +833,7 @@ int AddGypi(const std::string& var,
+ 
+ int JS2C(const FileList& js_files,
+          const FileList& mjs_files,
++         const std::map<std::string, std::string>& override_files,
+          const std::string& config,
+          const std::string& dest) {
+   Fragments definitions;
+@@ -837,13 +844,15 @@ int JS2C(const FileList& js_files,
+   registrations.reserve(js_files.size() + mjs_files.size() + 1);
+ 
+   for (const auto& filename : js_files) {
+-    int r = AddModule(filename, &definitions, &initializers, &registrations);
++    int r = AddModule(
++        filename, override_files, &definitions, &initializers, &registrations);
+     if (r != 0) {
+       return r;
+     }
+   }
+   for (const auto& filename : mjs_files) {
+-    int r = AddModule(filename, &definitions, &initializers, &registrations);
++    int r = AddModule(
++        filename, override_files, &definitions, &initializers, &registrations);
+     if (r != 0) {
+       return r;
+     }
+@@ -876,6 +885,7 @@ int Main(int argc, char* argv[]) {
+   std::vector<std::string> args;
+   args.reserve(argc);
+   std::vector<std::string> excluded_files;
++  std::map<std::string, std::string> override_files;
+   std::string root_dir;
+   for (int i = 1; i < argc; ++i) {
+     std::string arg(argv[i]);
+@@ -913,6 +923,37 @@ int Main(int argc, char* argv[]) {
+         }
+         excluded_files.emplace_back(line);
+       }
++    } else if (arg == "--override-file") {
++      if (i == argc - 1) {
++        fprintf(stderr, "--override-file must be followed by a path\n");
++        return 1;
++      }
++      std::ifstream in(argv[++i]);
++      if (!in.is_open()) {
++        fprintf(stderr, "Cannot open --override-file: %s\n", argv[i]);
++        return 1;
++      }
++      std::string line;
++      while (std::getline(in, line)) {
++        if (!line.empty() && line.back() == '\r') {
++          line.pop_back();
++        }
++        if (line.empty() || line[0] == '#') {
++          continue;
++        }
++        size_t eq = line.find('=');
++        if (eq == std::string::npos || eq == 0 || eq == line.size() - 1) {
++          fprintf(stderr, "Malformed --override-file line: %s\n", line.c_str());
++          return 1;
++        }
++        std::string target = line.substr(0, eq);
++        std::string src = line.substr(eq + 1);
++        if (override_files.find(target) != override_files.end()) {
++          fprintf(stderr, "Duplicate --override-file target: %s\n", target.c_str());
++          return 1;
++        }
++        override_files.emplace(std::move(target), std::move(src));
++      }
+     } else {
+       args.emplace_back(argv[i]);
+     }
+@@ -999,7 +1040,21 @@ int Main(int argc, char* argv[]) {
+   std::sort(js_it->second.begin(), js_it->second.end());
+   std::sort(mjs_it->second.begin(), mjs_it->second.end());
+ 
+-  return JS2C(js_it->second, mjs_it->second, gypi_it->second[0], output);
++  for (const auto& kv : override_files) {
++    bool in_js = std::binary_search(
++        js_it->second.begin(), js_it->second.end(), kv.first);
++    bool in_mjs = std::binary_search(
++        mjs_it->second.begin(), mjs_it->second.end(), kv.first);
++    if (!in_js && !in_mjs) {
++      fprintf(stderr,
++              "--override-file target not present in active builtins: %s\n",
++              kv.first.c_str());
++      return 1;
++    }
++  }
++
++  return JS2C(
++      js_it->second, mjs_it->second, override_files, gypi_it->second[0], output);
+ }
+ }  // namespace js2c
+ }  // namespace node
