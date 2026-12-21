@@ -60,6 +60,15 @@ jobs:
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-emoon.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-minimal.toml)"
+          # Smoke test `cute analyze` end-to-end on a synthetic app directory
+          rm -rf /tmp/cute-analyze-smoke && mkdir -p /tmp/cute-analyze-smoke/src
+          printf '{"name":"smoke-app"}\n' > /tmp/cute-analyze-smoke/package.json
+          printf "import fs from 'node:fs';\nimport https from 'https';\nconsole.log(fs, https);\n" > /tmp/cute-analyze-smoke/src/index.mjs
+          "$CUTE_BIN" analyze /tmp/cute-analyze-smoke > /tmp/cute-analyze-smoke.toml
+          "$CUTE_BIN" plan-toml "$(cat /tmp/cute-analyze-smoke.toml)" > /tmp/cute-analyze-smoke-plan.json
+          "$CUTE_BIN" verify-plan "$(cat /tmp/cute-analyze-smoke-plan.json)"
+          "$CUTE_BIN" analyze --app-dir /tmp/cute-analyze-smoke --profile-name custom-smoke --json | grep -q '"export_policy": "none"'
+          rm -rf /tmp/cute-analyze-smoke /tmp/cute-analyze-smoke.toml /tmp/cute-analyze-smoke-plan.json
           node --check scripts/verify_runtime_plan.cjs
           moon run scripts/verify_runtime_plan_test.mbtx --target native
           # Verify CLI errors exit non-zero and write diagnostics to stderr (not stdout)

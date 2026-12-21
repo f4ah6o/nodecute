@@ -6,6 +6,80 @@ extern "c" fn c_eprintln_utf8(msg : Bytes) -> Unit = "nodecute_eprintln_utf8"
 extern "c" fn c_exit(code : Int) -> Unit = "nodecute_exit"
 
 ///|
+#borrow(path)
+extern "c" fn c_is_dir_utf8(path : Bytes) -> Int = "nodecute_is_dir_utf8"
+
+///|
+#borrow(root)
+extern "c" fn c_walk_dir_utf8(root : Bytes) -> Bytes = "nodecute_walk_dir_utf8"
+
+///|
+#borrow(path)
+extern "c" fn c_read_file_bytes(path : Bytes) -> Bytes = "nodecute_read_file_bytes"
+
+///|
+fn decode_utf8_lossy(raw : Bytes) -> String {
+  let buf = StringBuilder()
+  let n = raw.length()
+  let mut i = 0
+  while i < n {
+    let b0 = raw[i].to_int()
+    if b0 < 0x80 {
+      buf.write_char(Int::unsafe_to_char(b0))
+      i += 1
+    } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+      let b1 = raw[i + 1].to_int()
+      if (b1 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+        buf.write_char(Int::unsafe_to_char(cp))
+        i += 2
+      } else {
+        buf.write_char('\u{FFFD}')
+        i += 1
+      }
+    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      let b1 = raw[i + 1].to_int()
+      let b2 = raw[i + 2].to_int()
+      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+        if cp >= 0xD800 && cp <= 0xDFFF {
+          buf.write_char('\u{FFFD}')
+        } else {
+          buf.write_char(Int::unsafe_to_char(cp))
+        }
+        i += 3
+      } else {
+        buf.write_char('\u{FFFD}')
+        i += 1
+      }
+    } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+      let b1 = raw[i + 1].to_int()
+      let b2 = raw[i + 2].to_int()
+      let b3 = raw[i + 3].to_int()
+      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x07) << 18) |
+          ((b1 & 0x3F) << 12) |
+          ((b2 & 0x3F) << 6) |
+          (b3 & 0x3F)
+        if cp <= 0x10FFFF {
+          buf.write_char(Int::unsafe_to_char(cp))
+        } else {
+          buf.write_char('\u{FFFD}')
+        }
+        i += 4
+      } else {
+        buf.write_char('\u{FFFD}')
+        i += 1
+      }
+    } else {
+      buf.write_char('\u{FFFD}')
+      i += 1
+    }
+  }
+  buf.to_string()
+}
+
+///|
 fn eprintln(msg : String) -> Unit {
   c_eprintln_utf8(@utf8.encode(msg))
 }
@@ -28,6 +102,7 @@ fn print_usage() -> Unit {
   println("  cute plan-toml <toml-text>       Parse cute.toml text and emit JSON Build Plan")
   println("  cute verify-plan <plan-json>     Strictly validate a BuildPlan JSON lockfile")
   println("  cute emit-exports <elf|macho> <policy>  Emit linker export list (none | napi-only)")
+  println("  cute analyze <app-dir> [--profile-name <name>] [--json]  Analyze app and emit minimal cute.toml")
   println("")
   println("Built-in profiles: upstream-full, upstream-minimal, cute-minimal, cute-p1-minimal, cute-p1-libnode, cute-desktop, cute-emoon, cute-moonbit-minimal, cute-moonbit-libnode, cute-cli")
 }
@@ -173,6 +248,86 @@ fn cmd_emit_exports(format : String, policy : String) -> Unit {
 }
 
 ///|
+fn cmd_analyze(args : Array[String]) -> Unit {
+  let mut app_dir = ""
+  let mut profile_name = ""
+  let mut emit_json = false
+  let mut i = 2
+  while i < args.length() {
+    let arg = args[i]
+    if arg == "--app-dir" {
+      if i + 1 >= args.length() {
+        fail_exit("Error: --app-dir requires a directory path")
+      }
+      app_dir = args[i + 1]
+      i += 2
+    } else if arg == "--profile-name" {
+      if i + 1 >= args.length() {
+        fail_exit("Error: --profile-name requires a value")
+      }
+      profile_name = args[i + 1]
+      i += 2
+    } else if arg == "--json" {
+      emit_json = true
+      i += 1
+    } else if arg.has_prefix("-") {
+      fail_exit("Error: unknown option '" + arg + "' for 'analyze'")
+    } else if app_dir.length() == 0 {
+      app_dir = arg
+      i += 1
+    } else {
+      fail_exit("Error: unexpected argument '" + arg + "' for 'analyze'")
+    }
+  }
+  if app_dir.length() == 0 {
+    fail_exit("Usage: cute analyze <app-dir> [--profile-name <name>] [--json]")
+  }
+  if c_is_dir_utf8(@utf8.encode(app_dir)) == 0 {
+    fail_exit("Error: directory not found: '" + app_dir + "'")
+  }
+
+  let listing = decode_utf8_lossy(c_walk_dir_utf8(@utf8.encode(app_dir)))
+  let vfiles : Array[@analyze.VirtualFile] = []
+  for part in listing.split("\n") {
+    let rel = part.to_owned()
+    if rel.length() == 0 {
+      continue
+    }
+    let full_path = app_dir + "/" + rel
+    let raw = c_read_file_bytes(@utf8.encode(full_path))
+    if rel.has_suffix(".node") {
+      let syms = @analyze.scan_addon_symbol_hints(raw)
+      vfiles.push({
+        path: rel,
+        source: "",
+        is_native_addon: true,
+        addon_undefined_symbols: syms,
+      })
+    } else {
+      vfiles.push({
+        path: rel,
+        source: decode_utf8_lossy(raw),
+        is_native_addon: false,
+        addon_undefined_symbols: [],
+      })
+    }
+  }
+
+  let reg = @capability.v26_15_0_registry()
+  let report = @analyze.analyze_project(
+    reg, vfiles, profile_name, "linux", "amd64", "libnode-static",
+  )
+  if emit_json {
+    println(report.to_json_string())
+  } else {
+    for w in report.warnings {
+      eprintln("warning: " + w)
+    }
+    println(report.to_toml())
+  }
+}
+
+///|
 fn main {
   let args = @env.args()
   if args.length() < 2 {
@@ -223,6 +378,7 @@ fn main {
       } else {
         fail_exit("Usage: cute emit-exports <elf|macho> <none|napi-only>")
       }
+    "analyze" => cmd_analyze(args)
     other => fail_exit("Error: unknown command '" + other + "'")
   }
 }

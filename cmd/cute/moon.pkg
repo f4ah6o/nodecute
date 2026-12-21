@@ -5,6 +5,7 @@ import {
   "f4ah6o/nodecute/core/replace",
   "f4ah6o/nodecute/core/resolver",
   "f4ah6o/nodecute/core/plan",
+  "f4ah6o/nodecute/core/analyze",
 }
 
 pkgtype(kind: "executable")
