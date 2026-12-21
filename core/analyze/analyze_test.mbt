@@ -52,7 +52,7 @@ test "analyze_project synthesizes minimal valid cute.toml for pure-JS app" {
   assert_true(rep.excluded_capabilities.contains("brotli"))
   assert_true(rep.excluded_capabilities.contains("zstd"))
   assert_eq(rep.replace_modules, [
-    "path", "punycode", "querystring", "string_decoder",
+    "diagnostics_channel", "path", "punycode", "querystring", "string_decoder",
   ])
   match @plan.plan_from_toml(reg, rep.to_toml(), rep.profile_name) {
     Ok(bp) => {

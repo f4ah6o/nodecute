@@ -291,7 +291,7 @@ function testEvidenceFailClosed(tmpDir) {
     {
       mode: 'libnode-static',
       counts: { PASS: 5, FAIL: 0, EXCLUDED: 1, SKIPPED: 0 },
-      differential: { cases_verified: 10, cases_total: 10, sections_verified: 5 },
+      differential: { cases_verified: 10, cases_total: 10, sections_verified: 6 },
       checks: [
         { id: 'plan_schema', category: 'plan', status: 'PASS', detail: 'ok' },
         { id: 'builtin_included:fs', category: 'plan_consistency', status: 'PASS', detail: 'ok' },
@@ -308,22 +308,30 @@ function testEvidenceFailClosed(tmpDir) {
   assert.equal(evOk.profile, 'cute-emoon-dsh');
   assert.equal(evOk.repository, 'f4ah6o/nodecute');
 
-  // Zero SHA, dirty, synthetic, partial, missing provenance MUST be diagnostic-only.
-  for (const [label, optOverride, planOverride] of [
-    ['zero sourceSha', { sourceSha: ZERO_SHA40 }, plan],
-    ['missing sourceSha', { sourceSha: '' }, plan],
-    ['dirty tree', { sourceSha: VALID_SHA40, dirty: true, diffDigest: VALID_SHA64 }, plan],
-    ['synthetic', { sourceSha: VALID_SHA40, synthetic: true }, plan],
-    ['diagnosticPartial', { sourceSha: VALID_SHA40, diagnosticPartial: true }, plan],
+  // Zero SHA, dirty, synthetic, partial, missing provenance, incomplete differential sections MUST be diagnostic-only.
+  for (const [label, optOverride, planOverride, diffSections] of [
+    ['zero sourceSha', { sourceSha: ZERO_SHA40 }, plan, 6],
+    ['missing sourceSha', { sourceSha: '' }, plan, 6],
+    ['dirty tree', { sourceSha: VALID_SHA40, dirty: true, diffDigest: VALID_SHA64 }, plan, 6],
+    ['synthetic', { sourceSha: VALID_SHA40, synthetic: true }, plan, 6],
+    ['diagnosticPartial', { sourceSha: VALID_SHA40, diagnosticPartial: true }, plan, 6],
     [
       'unknown replacement',
       { sourceSha: VALID_SHA40 },
       { ...plan, moonbit_replacements: [{ module: 'bogus', upstream_path: 'lib/bogus.js', moonbit_package: 'x', artifact_path: 'y' }] },
+      6,
     ],
     [
       'missing provenance',
       { sourceSha: VALID_SHA40 },
       { ...plan, moonbit_replacements: [{ module: 'path', upstream_path: 'lib/path.js', moonbit_package: 'modules/path', artifact_path: 'dist/modules/path.js' }] },
+      6,
+    ],
+    [
+      'incomplete 5/6 differential sections with replacement',
+      { sourceSha: VALID_SHA40 },
+      { ...plan, moonbit_replacements: [{ module: 'diagnostics_channel', upstream_path: 'lib/diagnostics_channel.js', moonbit_package: 'modules/diagnostics_channel', artifact_path: 'dist/modules/diagnostics_channel.js' }] },
+      5,
     ],
   ]) {
     const ev = emitIntegrationEvidence(
@@ -338,7 +346,7 @@ function testEvidenceFailClosed(tmpDir) {
       {
         mode: 'libnode-static',
         counts: { PASS: 5, FAIL: 0, EXCLUDED: 0, SKIPPED: 0 },
-        differential: { cases_verified: 10, cases_total: 10, sections_verified: 5 },
+        differential: { cases_verified: 10, cases_total: 10, sections_verified: diffSections },
         checks: [
           { id: 'plan_schema', category: 'plan', status: 'PASS', detail: 'ok' },
           { id: 'builtin_included:fs', category: 'plan_consistency', status: 'PASS', detail: 'ok' },
@@ -346,6 +354,7 @@ function testEvidenceFailClosed(tmpDir) {
           { id: 'upstream_version', category: 'bootstrap', status: 'PASS', detail: 'ok' },
           { id: 'zlib_gzip_roundtrip', category: 'runtime', status: 'PASS', detail: 'ok' },
           { id: 'diff:punycode', category: 'differential', status: 'PASS', detail: 'ok' },
+          { id: 'provenance:diagnostics_channel', category: 'moonbit_replacement', status: 'PASS', detail: 'ok' },
         ],
       },
       { sdk_manifest_verified: true, external_consumer_verified: true },
@@ -353,7 +362,7 @@ function testEvidenceFailClosed(tmpDir) {
     assert.equal(ev.metrics.adoptionAllowed, false, `${label} must set adoptionAllowed=false`);
     assert.equal(ev.metrics.classification, 'diagnostic-only', `${label} must be diagnostic-only`);
   }
-  console.log('PASS [regression]: #14 evidence emission fails closed on runtime FAIL, zero SHA, dirty, synthetic, partial, and unverified replacements');
+  console.log('PASS [regression]: #14 evidence emission fails closed on runtime FAIL, zero SHA, dirty, synthetic, partial, unverified replacements, and 5/6 diff sections');
 }
 
 function testValidateBuildPlanParity(cuteBin, tmpDir) {

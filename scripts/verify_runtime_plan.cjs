@@ -59,6 +59,7 @@ const KNOWN_CAPABILITIES = {
 };
 
 const KNOWN_REPLACEMENTS = {
+  diagnostics_channel: { upstream_path: 'lib/diagnostics_channel.js', moonbit_package: 'modules/diagnostics_channel', artifact_path: 'dist/modules/diagnostics_channel.js', capability: 'core' },
   path: { upstream_path: 'lib/path.js', moonbit_package: 'modules/path', artifact_path: 'dist/modules/path.js', capability: 'core' },
   punycode: { upstream_path: 'lib/punycode.js', moonbit_package: 'modules/punycode', artifact_path: 'dist/modules/punycode.js', capability: 'core' },
   querystring: { upstream_path: 'lib/querystring.js', moonbit_package: 'modules/querystring', artifact_path: 'dist/modules/querystring.js', capability: 'core' },
@@ -93,6 +94,7 @@ const REQUIRED_DIFF_SECTIONS = [
   'pathPosix',
   'pathWin32',
   'stringDecoder',
+  'diagnosticsChannel',
 ];
 
 // Authoritative mapping from nodecute capability IDs to Node.js v26.15.0
@@ -101,6 +103,7 @@ const CAPABILITY_BUILTINS = {
   core: [
     'assert',
     'buffer',
+    'diagnostics_channel',
     'events',
     'module',
     'os',
@@ -1273,6 +1276,7 @@ function collectDifferentialCorpus() {
   const modPuny = require('node:punycode');
   const modQs = require('node:querystring');
   const modSd = require('node:string_decoder');
+  const modDc = require('node:diagnostics_channel');
 
   const out = {
     punycode: {},
@@ -1280,6 +1284,7 @@ function collectDifferentialCorpus() {
     pathPosix: {},
     pathWin32: {},
     stringDecoder: {},
+    diagnosticsChannel: {},
   };
 
   // 1. punycode
@@ -1473,6 +1478,73 @@ function collectDifferentialCorpus() {
     dvDec.write(u8.subarray(2, 5)),
     dvDec.end(),
   ];
+
+  // 6. diagnostics_channel (channel, pub/sub, TracingChannel, BoundedChannel)
+  {
+    const chName = 'nodecute.diff.dc.basic';
+    const ch = modDc.channel(chName);
+    const events = [];
+    const onMsg = (msg, name) => events.push([name, msg]);
+    const beforeSub = [modDc.hasSubscribers(chName), ch.hasSubscribers];
+    modDc.subscribe(chName, onMsg);
+    const duringSub = [modDc.hasSubscribers(chName), ch.hasSubscribers];
+    ch.publish({ v: 1 });
+    const unsub1 = modDc.unsubscribe(chName, onMsg);
+    const unsub2 = modDc.unsubscribe(chName, onMsg);
+    ch.publish({ v: 2 });
+    const afterSub = [modDc.hasSubscribers(chName), ch.hasSubscribers];
+    out.diagnosticsChannel.basic = { beforeSub, duringSub, events, unsub1, unsub2, afterSub };
+
+    const tc = modDc.tracingChannel('nodecute.diff.tc');
+    const tcLog = [];
+    const tcSubs = {
+      start(ctx) { tcLog.push(['start', ctx.op]); },
+      end(ctx) { tcLog.push(['end', ctx.op, ctx.result === undefined ? null : ctx.result, ctx.error ? ctx.error.message : null]); },
+      error(ctx) { tcLog.push(['error', ctx.op, ctx.error.message]); },
+    };
+    const tcBefore = tc.hasSubscribers;
+    tc.subscribe(tcSubs);
+    const tcDuring = tc.hasSubscribers;
+    const syncRet = tc.traceSync((a, b) => a + b, { op: 'add' }, null, 20, 22);
+    let syncErr = null;
+    try {
+      tc.traceSync(() => { throw new Error('sync_boom'); }, { op: 'fail' });
+    } catch (e) {
+      syncErr = e.message;
+    }
+    const tcUnsub = tc.unsubscribe(tcSubs);
+    out.diagnosticsChannel.tracingSync = {
+      names: [tc.start.name, tc.end.name, tc.asyncStart.name, tc.asyncEnd.name, tc.error.name],
+      tcBefore,
+      tcDuring,
+      syncRet,
+      syncErr,
+      tcLog,
+      tcUnsub,
+      tcAfter: tc.hasSubscribers,
+    };
+
+    const cbLog = [];
+    const cbSubs = {
+      start(ctx) { cbLog.push(['start', ctx.op]); },
+      end(ctx) { cbLog.push(['end', ctx.op]); },
+      asyncStart(ctx) { cbLog.push(['asyncStart', ctx.op, ctx.result === undefined ? null : ctx.result, ctx.error ? ctx.error.message : null]); },
+      asyncEnd(ctx) { cbLog.push(['asyncEnd', ctx.op, ctx.result === undefined ? null : ctx.result]); },
+      error(ctx) { cbLog.push(['error', ctx.op, ctx.error.message]); },
+    };
+    tc.subscribe(cbSubs);
+    let cbVal = null;
+    tc.traceCallback(
+      (x, cb) => { cb(null, x * 2); },
+      1,
+      { op: 'cb_ok' },
+      null,
+      21,
+      (err, res) => { cbVal = [err, res]; },
+    );
+    tc.unsubscribe(cbSubs);
+    out.diagnosticsChannel.tracingCallback = { cbVal, cbLog };
+  }
 
   return out;
 }

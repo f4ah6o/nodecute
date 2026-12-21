@@ -13,6 +13,7 @@ on:
       - 'moon.mod'
       - 'scripts/build_moonbit_modules.mbtx'
       - 'scripts/generate_sdk_manifest.cjs'
+      - 'scripts/verify_moonbit_overrides.mjs'
       - 'scripts/verify_runtime_plan.cjs'
       - 'scripts/verify_runtime_plan_regressions.cjs'
       - 'scripts/verify_runtime_plan_test.mbtx'
@@ -32,6 +33,10 @@ jobs:
         include:
           - name: cute-moonbit-minimal
             profile_toml: profiles/cute-moonbit-minimal.toml
+            mode: executable
+            ninja_targets: node
+          - name: cute-moonbit-diagnostics
+            profile_toml: profiles/cute-moonbit-diagnostics.toml
             mode: executable
             ninja_targets: node
           - name: cute-moonbit-libnode
@@ -71,15 +76,10 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             ninja-build ccache python3 g++ binutils
 
-      - name: Build MoonBit replacement modules and emit BuildPlan JSON
+      - name: Emit BuildPlan JSON and build declared MoonBit replacement modules
         run: |
           set -euo pipefail
           mkdir -p /tmp/nodecute-artifacts/modules
-          moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
-          test -s dist/modules/js2c_overrides.txt
-          ! grep -En '\\[pP]\{' dist/modules/path.js dist/modules/punycode.js dist/modules/querystring.js dist/modules/string_decoder.js
-          cp dist/modules/path.js dist/modules/punycode.js dist/modules/querystring.js dist/modules/string_decoder.js /tmp/nodecute-artifacts/modules/
-
           moon build --target native cmd/cute
           CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
           test -n "$CUTE_BIN"
@@ -87,6 +87,17 @@ jobs:
           test -s /tmp/nodecute-artifacts/build-plan.json
           "$CUTE_BIN" verify-plan "$(cat /tmp/nodecute-artifacts/build-plan.json)"
           cat /tmp/nodecute-artifacts/build-plan.json
+
+          moon run scripts/build_moonbit_modules.mbtx --target native -- --plan /tmp/nodecute-artifacts/build-plan.json --verify
+          node scripts/verify_moonbit_overrides.mjs --plan /tmp/nodecute-artifacts/build-plan.json --out-dir dist/modules
+          REP_COUNT=$(python3 -c "import json; print(len(json.load(open('/tmp/nodecute-artifacts/build-plan.json')).get('moonbit_replacements', [])))")
+          if [ "$REP_COUNT" -gt 0 ]; then
+            test -s dist/modules/js2c_overrides.txt
+            cp dist/modules/js2c_overrides.txt /tmp/nodecute-artifacts/modules/
+            for mod in $(python3 -c "import json; print(' '.join(r['module'] for r in json.load(open('/tmp/nodecute-artifacts/build-plan.json'))['moonbit_replacements']))"); do
+              cp "dist/modules/${mod}.js" /tmp/nodecute-artifacts/modules/
+            done
+          fi
 
       - name: Capture upstream Node.js v26.15.0 differential baseline
         run: |
@@ -127,7 +138,7 @@ jobs:
           ccache -z
 
           cd /tmp/node-src
-          sha256sum lib/path.js lib/punycode.js lib/querystring.js lib/string_decoder.js > /tmp/lib_sha_before.txt
+          sha256sum lib/diagnostics_channel.js lib/path.js lib/punycode.js lib/querystring.js lib/string_decoder.js > /tmp/lib_sha_before.txt
           git diff lib/ > /tmp/lib_diff_before.txt
 
           FLAGS=$(python3 - << 'PY'
@@ -159,6 +170,15 @@ jobs:
           python3 ./configure.py --ninja $OVERRIDE_ARGS $FLAGS 2>&1 | tee /tmp/nodecute-artifacts/configure.log
           T1=$(date +%s)
           cp config.gypi /tmp/nodecute-artifacts/config-${{ matrix.name }}.gypi
+
+          # Verify BuildPlan-declared overrides appear in Ninja graph without leaks
+          REP_COUNT=$(python3 -c "import json; print(len(json.load(open('/tmp/nodecute-artifacts/build-plan.json')).get('moonbit_replacements', [])))")
+          if [ "$REP_COUNT" -gt 0 ]; then
+            node "$GITHUB_WORKSPACE/scripts/verify_moonbit_overrides.mjs" \
+              --plan /tmp/nodecute-artifacts/build-plan.json \
+              --out-dir "$GITHUB_WORKSPACE/dist/modules" \
+              --ninja out/Release/obj/node_base.ninja
+          fi
 
           # Verify non-destructive guarantee: configure.py must not mutate upstream lib/*.js
           diff -u /tmp/lib_diff_before.txt <(git diff lib/)

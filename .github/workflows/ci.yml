@@ -131,14 +131,13 @@ jobs:
 
       - name: Build & differentially verify MoonBit replacement modules
         run: |
-          moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
-          test -s dist/modules/js2c_overrides.txt
-          grep -q 'nodecute:moonbit-module:punycode' dist/modules/punycode.js
-          grep -q 'nodecute:moonbit-module:querystring' dist/modules/querystring.js
-          grep -q 'nodecute:moonbit-module:path' dist/modules/path.js
-          grep -q 'nodecute:moonbit-module:string_decoder' dist/modules/string_decoder.js
-          # Fail-closed check: no parse-time \p{...} / \P{...} literals in generated JS (--without-intl compatibility)
-          ! grep -En '\\[pP]\{' dist/modules/path.js dist/modules/punycode.js dist/modules/querystring.js dist/modules/string_decoder.js
+          CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
+          test -n "$CUTE_BIN"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-diagnostics.toml)" > /tmp/cute-5mod-plan.json
+          moon run scripts/build_moonbit_modules.mbtx --target native -- --plan /tmp/cute-5mod-plan.json --verify
+          node scripts/verify_moonbit_overrides.mjs --plan /tmp/cute-5mod-plan.json --out-dir dist/modules
+          node scripts/test_moonbit_overrides.mjs
+          rm -f /tmp/cute-5mod-plan.json
 
   patch-check:
     runs-on: ubuntu-latest
@@ -167,7 +166,11 @@ jobs:
 
       - name: Build MoonBit replacement modules for js2c override check
         run: |
-          moon run scripts/build_moonbit_modules.mbtx --target native
+          moon build --target native cmd/cute
+          CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
+          test -n "$CUTE_BIN"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-diagnostics.toml)" > /tmp/cute-5mod-plan.json
+          moon run scripts/build_moonbit_modules.mbtx --target native -- --plan /tmp/cute-5mod-plan.json
 
       - name: Verify v26.15.0 patch stack (non-destructive js2c overrides + same-mode A->B->A reconfigure)
         run: |
@@ -199,7 +202,7 @@ jobs:
             git apply "$p"
           done
 
-          sha256sum lib/punycode.js lib/querystring.js lib/path.js lib/string_decoder.js > /tmp/lib_sha_orig.txt
+          sha256sum lib/diagnostics_channel.js lib/punycode.js lib/querystring.js lib/path.js lib/string_decoder.js > /tmp/lib_sha_orig.txt
           git diff lib/ > /tmp/lib_diff_base.txt
 
           COMMON_FLAGS="--ninja --without-wasi --without-brotli --without-zstd \
@@ -232,16 +235,22 @@ jobs:
           test -s out/Release/obj/node_base.ninja
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           test -s node_js2c_overrides.txt
+          grep -q '^lib/diagnostics_channel\.js=' node_js2c_overrides.txt
           grep -q '^lib/punycode\.js=' node_js2c_overrides.txt
           grep -q '^lib/querystring\.js=' node_js2c_overrides.txt
           grep -q '^lib/path\.js=' node_js2c_overrides.txt
           grep -q '^lib/string_decoder\.js=' node_js2c_overrides.txt
           grep -q -- '--override-file' out/Release/obj/node_base.ninja
           grep -q 'node_js2c_overrides\.txt' out/Release/obj/node_base.ninja
+          grep -q 'dist/modules/diagnostics_channel\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/punycode\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/querystring\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/path\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/string_decoder\.js' out/Release/obj/node_base.ninja
+          node "$GITHUB_WORKSPACE/scripts/verify_moonbit_overrides.mjs" \
+            --plan /tmp/cute-5mod-plan.json \
+            --out-dir "$GITHUB_WORKSPACE/dist/modules" \
+            --ninja out/Release/obj/node_base.ninja
           ninja -C out/Release -t commands gen/node_javascript.cc > /tmp/js2c_cmd_b.txt
           grep -q -- '--override-file' /tmp/js2c_cmd_b.txt
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
