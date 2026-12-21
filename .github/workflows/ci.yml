@@ -95,8 +95,9 @@ jobs:
           grep -q 'nodecute:moonbit-module:querystring' dist/modules/querystring.js
           grep -q 'nodecute:moonbit-module:path' dist/modules/path.js
           grep -q 'nodecute:moonbit-module:string_decoder' dist/modules/string_decoder.js
+          grep -q 'nodecute:moonbit-module:diagnostics_channel' dist/modules/diagnostics_channel.js
           # Fail-closed check: no parse-time \p{...} / \P{...} literals in generated JS (--without-intl compatibility)
-          ! grep -En '\\[pP]\{' dist/modules/path.js dist/modules/punycode.js dist/modules/querystring.js dist/modules/string_decoder.js
+          ! grep -En '\\[pP]\{' dist/modules/path.js dist/modules/punycode.js dist/modules/querystring.js dist/modules/string_decoder.js dist/modules/diagnostics_channel.js
 
   patch-check:
     runs-on: ubuntu-latest
@@ -157,7 +158,9 @@ jobs:
             git apply "$p"
           done
 
-          sha256sum lib/punycode.js lib/querystring.js lib/path.js lib/string_decoder.js > /tmp/lib_sha_orig.txt
+          sha256sum lib/diagnostics_channel.js lib/punycode.js lib/querystring.js lib/path.js lib/string_decoder.js > /tmp/lib_sha_orig.txt
+          echo "=== Upstream v26.15.0 lib/diagnostics_channel.js internalBinding audit ==="
+          grep -nE "internalBinding|diagnostics_channel|ActiveChannel|class |module\.exports" lib/diagnostics_channel.js || true
           git diff lib/ > /tmp/lib_diff_base.txt
 
           COMMON_FLAGS="--ninja --without-wasi --without-brotli --without-zstd \
@@ -190,12 +193,14 @@ jobs:
           test -s out/Release/obj/node_base.ninja
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           test -s node_js2c_overrides.txt
+          grep -q '^lib/diagnostics_channel\.js=' node_js2c_overrides.txt
           grep -q '^lib/punycode\.js=' node_js2c_overrides.txt
           grep -q '^lib/querystring\.js=' node_js2c_overrides.txt
           grep -q '^lib/path\.js=' node_js2c_overrides.txt
           grep -q '^lib/string_decoder\.js=' node_js2c_overrides.txt
           grep -q -- '--override-file' out/Release/obj/node_base.ninja
           grep -q 'node_js2c_overrides\.txt' out/Release/obj/node_base.ninja
+          grep -q 'dist/modules/diagnostics_channel\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/punycode\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/querystring\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/path\.js' out/Release/obj/node_base.ninja
