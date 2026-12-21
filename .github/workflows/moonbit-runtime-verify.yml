@@ -1,0 +1,178 @@
+name: MoonBit Runtime Verification (node + static libnode.a)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'modules/**'
+      - 'patches/**'
+      - 'scripts/build_moonbit_modules.mbtx'
+      - 'scripts/verify_runtime_plan.cjs'
+      - 'profiles/cute-moonbit-libnode.toml'
+      - 'profiles/cute-moonbit-minimal.toml'
+      - '.github/workflows/moonbit-runtime-verify.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  verify-moonbit-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: cute-moonbit-minimal
+            profile_toml: profiles/cute-moonbit-minimal.toml
+            mode: executable
+            ninja_targets: node
+          - name: cute-moonbit-libnode
+            profile_toml: profiles/cute-moonbit-libnode.toml
+            mode: libnode-static
+            ninja_targets: libnode embedtest
+
+    steps:
+      - name: Checkout nodecute
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.0"
+
+      - name: Cache MoonBit toolchain
+        id: cache-moon
+        uses: actions/cache@v4
+        with:
+          path: ~/.moon
+          key: moonbit-${{ runner.os }}-v1
+
+      - name: Install MoonBit
+        if: steps.cache-moon.outputs.cache-hit != 'true'
+        run: curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+
+      - name: Add MoonBit to PATH
+        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            ninja-build ccache python3 g++ binutils
+
+      - name: Build MoonBit replacement modules and emit BuildPlan JSON
+        run: |
+          set -euo pipefail
+          moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
+          test -s dist/modules/js2c_overrides.txt
+
+          moon build --target native cmd/cute
+          CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
+          test -n "$CUTE_BIN"
+          "$CUTE_BIN" plan-toml "$(cat ${{ matrix.profile_toml }})" > /tmp/build-plan.json
+          test -s /tmp/build-plan.json
+          cat /tmp/build-plan.json
+
+      - name: Capture upstream Node.js v26.15.0 differential baseline
+        run: |
+          node scripts/verify_runtime_plan.cjs --dump-diff /tmp/upstream-diff.json
+          test -s /tmp/upstream-diff.json
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-moonbit-v26.15.0-${{ matrix.name }}-${{ hashFiles('patches/v26.15.0/**') }}
+          restore-keys: |
+            ccache-moonbit-v26.15.0-${{ matrix.name }}-
+            ccache-p1-v26.15.0-
+
+      - name: Clone pinned Node.js v26.15.0 and apply patch stack
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git /tmp/node-src
+          cd /tmp/node-src
+          test "$(git rev-parse HEAD)" = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+          for p in "$GITHUB_WORKSPACE"/patches/v26.15.0/*.patch; do
+            echo "Applying $p"
+            git apply "$p"
+          done
+
+      - name: Configure and build (${{ matrix.name }} / ${{ matrix.mode }})
+        run: |
+          set -euo pipefail
+          export CC="ccache gcc"
+          export CXX="ccache g++"
+          export CCACHE_MAXSIZE=4G
+          ccache -z
+
+          cd /tmp/node-src
+          sha256sum lib/path.js lib/punycode.js lib/querystring.js lib/string_decoder.js > /tmp/lib_sha_before.txt
+
+          FLAGS=$(python3 - << 'PY'
+          import json
+          plan = json.load(open('/tmp/build-plan.json'))
+          print(' '.join(plan['configure_flags']))
+          PY
+          )
+
+          python3 ./configure.py --ninja \
+            --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" \
+            $FLAGS
+
+          # Verify non-destructive guarantee: upstream lib/*.js must remain untouched
+          test -z "$(git status --porcelain lib/)"
+          sha256sum -c /tmp/lib_sha_before.txt
+
+          ninja -C out/Release ${{ matrix.ninja_targets }}
+          ccache -s
+
+      - name: Boot, bootstrap, BuildPlan consistency & differential verification
+        run: |
+          set -euo pipefail
+          cd /tmp/node-src
+          test -s out/Release/gen/node_javascript.cc
+
+          if [ "${{ matrix.mode }}" = "executable" ]; then
+            test -x out/Release/node
+            ./out/Release/node "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" \
+              --plan /tmp/build-plan.json \
+              --binary /tmp/node-src/out/Release/node \
+              --js2c-file /tmp/node-src/out/Release/gen/node_javascript.cc \
+              --diff-against /tmp/upstream-diff.json \
+              --report /tmp/verify-report-${{ matrix.name }}.json \
+              --mode executable
+            ls -lh out/Release/node
+          else
+            LIBNODE_A=$(find out/Release -name 'libnode.a' | head -n 1)
+            test -s "$LIBNODE_A"
+            test -x out/Release/embedtest
+            ls -lh "$LIBNODE_A" out/Release/embedtest
+
+            EMBED_JS=$(python3 - "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" "$LIBNODE_A" "${{ matrix.name }}" << 'PY'
+          import json, os, sys
+          script_path, libnode_a, name = sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3]
+          opts = {
+              "planPath": "/tmp/build-plan.json",
+              "binaryPath": libnode_a,
+              "js2cFile": "/tmp/node-src/out/Release/gen/node_javascript.cc",
+              "diffAgainst": "/tmp/upstream-diff.json",
+              "reportPath": f"/tmp/verify-report-{name}.json",
+              "mode": "libnode-static",
+              "throwOnFail": True,
+          }
+          print(f"require({json.dumps(script_path)}).runVerification({json.dumps(opts)});")
+          PY
+            )
+            ./out/Release/embedtest "$EMBED_JS"
+          fi
+
+          cat /tmp/verify-report-${{ matrix.name }}.json
+
+      - name: Upload verification report
+        uses: actions/upload-artifact@v4
+        with:
+          name: moonbit-runtime-verify-${{ matrix.name }}
+          path: /tmp/verify-report-${{ matrix.name }}.json
+          retention-days: 30
