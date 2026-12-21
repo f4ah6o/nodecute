@@ -996,7 +996,7 @@ function collectDifferentialCorpus() {
     const tcLog = [];
     const tcSubs = {
       start(ctx) { tcLog.push(['start', ctx.op]); },
-      end(ctx) { tcLog.push(['end', ctx.op, ctx.result, ctx.error ? ctx.error.message : null]); },
+      end(ctx) { tcLog.push(['end', ctx.op, ctx.result === undefined ? null : ctx.result, ctx.error ? ctx.error.message : null]); },
       error(ctx) { tcLog.push(['error', ctx.op, ctx.error.message]); },
     };
     const tcBefore = tc.hasSubscribers;
@@ -1025,8 +1025,8 @@ function collectDifferentialCorpus() {
     const cbSubs = {
       start(ctx) { cbLog.push(['start', ctx.op]); },
       end(ctx) { cbLog.push(['end', ctx.op]); },
-      asyncStart(ctx) { cbLog.push(['asyncStart', ctx.op, ctx.result, ctx.error ? ctx.error.message : null]); },
-      asyncEnd(ctx) { cbLog.push(['asyncEnd', ctx.op, ctx.result]); },
+      asyncStart(ctx) { cbLog.push(['asyncStart', ctx.op, ctx.result === undefined ? null : ctx.result, ctx.error ? ctx.error.message : null]); },
+      asyncEnd(ctx) { cbLog.push(['asyncEnd', ctx.op, ctx.result === undefined ? null : ctx.result]); },
       error(ctx) { cbLog.push(['error', ctx.op, ctx.error.message]); },
     };
     tc.subscribe(cbSubs);
