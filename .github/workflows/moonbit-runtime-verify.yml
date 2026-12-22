@@ -25,7 +25,12 @@ concurrency:
 
 jobs:
   verify-moonbit-runtime:
-    runs-on: ubuntu-latest
+    # Pin the producer compiler: ubuntu-24.04 (GCC 13.3) matches emoon's
+    # ubuntu-24.04 workflows. ubuntu-latest moved to GCC 15.2, whose ICU 78
+    # codegen crashed DeepSeek Harness on locale-specific case conversion
+    # (ustrcase_mapWithOverlap_78) even though the SDK files/link order were
+    # otherwise correct.
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
       fail-fast: false
@@ -74,7 +79,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            ninja-build ccache python3 g++ binutils
+            ninja-build ccache python3 g++ g++-13 gcc-13 binutils
 
       - name: Emit BuildPlan JSON and build declared MoonBit replacement modules
         run: |
@@ -113,10 +118,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-moonbit-v26.15.0-${{ matrix.name }}-${{ hashFiles('patches/v26.15.0/**') }}
+          key: ccache-moonbit-v26.15.0-gcc13-${{ matrix.name }}-${{ hashFiles('patches/v26.15.0/**') }}
           restore-keys: |
-            ccache-moonbit-v26.15.0-${{ matrix.name }}-
-            ccache-p1-v26.15.0-
+            ccache-moonbit-v26.15.0-gcc13-${{ matrix.name }}-
 
       - name: Clone pinned Node.js v26.15.0 and apply patch stack
         run: |
@@ -132,8 +136,17 @@ jobs:
       - name: Configure and build (${{ matrix.name }} / ${{ matrix.mode }})
         run: |
           set -euo pipefail
-          export CC="ccache gcc"
-          export CXX="ccache g++"
+          export CC="ccache gcc-13"
+          export CXX="ccache g++-13"
+          GXX_MAJOR="$(g++-13 -dumpversion | cut -d. -f1)"
+          test "$GXX_MAJOR" = "13"
+          {
+            echo "matrix=${{ matrix.name }}"
+            echo "runner_image=ubuntu-24.04"
+            gcc-13 --version | head -n 1
+            g++-13 --version | head -n 1
+            uname -a
+          } | tee "/tmp/nodecute-artifacts/toolchain-${{ matrix.name }}.txt"
           export CCACHE_MAXSIZE=4G
           ccache -z
 
@@ -296,16 +309,16 @@ jobs:
           print(' '.join(info['fullLinkArgs']))
           PY
             )
-            g++ -std=c++20 -O2 -pthread $COMPILE_ARGS \
+            g++-13 -std=c++20 -O2 -pthread $COMPILE_ARGS \
               -c /tmp/nodecute-ext-consumer/main.cc -o /tmp/nodecute-ext-consumer/main.o
             # Baseline A: -rdynamic (no --gc-sections, exports every C++ symbol)
-            g++ -pthread -rdynamic /tmp/nodecute-ext-consumer/main.o \
+            g++-13 -pthread -rdynamic /tmp/nodecute-ext-consumer/main.o \
               $BASE_LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer-rdynamic
             cp /tmp/nodecute-ext-consumer/consumer-rdynamic /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped
             strip --strip-unneeded /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped
 
             # Optimized B: manifest-resolved flags (--gc-sections + --dynamic-list=<relocated-sdk>/lib/nodecute-napi.dynamic-list)
-            g++ -pthread /tmp/nodecute-ext-consumer/main.o \
+            g++-13 -pthread /tmp/nodecute-ext-consumer/main.o \
               $OPT_LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer
             cp /tmp/nodecute-ext-consumer/consumer /tmp/nodecute-ext-consumer/consumer.stripped
             strip --strip-unneeded /tmp/nodecute-ext-consumer/consumer.stripped
@@ -358,7 +371,7 @@ jobs:
           }
           NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)
           C_ADDON
-            gcc -shared -fPIC -O2 -I/tmp/nodecute-sdk-relocated/include \
+            gcc-13 -shared -fPIC -O2 -I/tmp/nodecute-sdk-relocated/include \
               /tmp/nodecute-ext-consumer/addon.c -o /tmp/nodecute-ext-consumer/addon.node
             ADDON_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const a=require('/tmp/nodecute-ext-consumer/addon.node'); if(a.add(19,23)!==42) process.exit(2); console.log('napi_addon_ok=42');")
             echo "N-API addon E2E output: $ADDON_OUT"
