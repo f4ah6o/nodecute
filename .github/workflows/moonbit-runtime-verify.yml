@@ -511,6 +511,24 @@ jobs:
               json.dump(ev, f, indent=2)
           PY
 
+      - name: Bundle staged static SDK into adoption artifact (cute-emoon-dsh)
+        if: always() && matrix.name == 'cute-emoon-dsh'
+        run: |
+          set -euo pipefail
+          if [ -d /tmp/nodecute-sdk-relocated ]; then
+            # The evidence JSON records SDK-relative artifact names (lib/libnode.a,
+            # sdk-manifest.json, lib/nodecute-napi.dynamic-list, build-plan.json).
+            # Expose the actual verified SDK files at those exact paths in the
+            # artifact root so adoption can bind every byte (sha256 + bytes)
+            # without re-building or relying on files left on the runner.
+            cmp -s /tmp/nodecute-artifacts/build-plan.json /tmp/nodecute-sdk-relocated/build-plan.json
+            cp -a /tmp/nodecute-sdk-relocated/. /tmp/nodecute-artifacts/
+            (
+              cd /tmp/nodecute-artifacts
+              find lib include -type f | sort | xargs sha256sum > sdk-files.sha256
+            )
+          fi
+
       - name: Upload verification artifacts (always)
         if: always()
         uses: actions/upload-artifact@v4
