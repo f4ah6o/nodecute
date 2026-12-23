@@ -40,7 +40,7 @@ jobs:
           moon test --target native
           moon test --target js
 
-      - name: Smoke test cute CLI
+      - name: Smoke test cute CLI & formal R3 verifier regression suite
         run: |
           moon build --target native cmd/cute
           CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
@@ -51,9 +51,68 @@ jobs:
           "$CUTE_BIN" inspect cute-moonbit-libnode
           "$CUTE_BIN" plan cute-p1-minimal
           "$CUTE_BIN" plan cute-p1-libnode
+          "$CUTE_BIN" plan cute-moonbit-minimal
           "$CUTE_BIN" plan cute-moonbit-libnode
+          "$CUTE_BIN" plan cute-emoon
+          "$CUTE_BIN" plan cute-emoon-dsh
+          "$CUTE_BIN" emit-exports elf napi-only | grep -q 'napi_\*;'
+          "$CUTE_BIN" emit-exports macho napi-only | grep -q '_node_module_register'
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-p1-libnode.toml)"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-emoon.toml)"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-emoon-dsh.toml)"
           "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-libnode.toml)"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-minimal.toml)"
+          # Smoke test `cute analyze` end-to-end on a synthetic app directory
+          rm -rf /tmp/cute-analyze-smoke && mkdir -p /tmp/cute-analyze-smoke/src
+          printf '{"name":"smoke-app"}\n' > /tmp/cute-analyze-smoke/package.json
+          printf "import fs from 'node:fs';\nimport https from 'https';\nconsole.log(fs, https);\n" > /tmp/cute-analyze-smoke/src/index.mjs
+          "$CUTE_BIN" analyze /tmp/cute-analyze-smoke > /tmp/cute-analyze-smoke.toml
+          "$CUTE_BIN" plan-toml "$(cat /tmp/cute-analyze-smoke.toml)" > /tmp/cute-analyze-smoke-plan.json
+          "$CUTE_BIN" verify-plan "$(cat /tmp/cute-analyze-smoke-plan.json)"
+          "$CUTE_BIN" analyze --app-dir /tmp/cute-analyze-smoke --profile-name custom-smoke --json | grep -q '"export_policy": "none"'
+          rm -rf /tmp/cute-analyze-smoke /tmp/cute-analyze-smoke.toml /tmp/cute-analyze-smoke-plan.json
+          # Regression test #16: 8 MiB truncation + zstdCompress, depth > 32, empty dir, corrupt .node
+          node - "$CUTE_BIN" << 'NODE_EOF'
+          const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), cp = require('node:child_process'), assert = require('node:assert/strict');
+          const cute = path.resolve(process.argv[2]);
+          const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cute-16-ci-'));
+          try {
+            const tdir = path.join(tmp, 'trunc'); fs.mkdirSync(tdir);
+            const fd = fs.openSync(path.join(tdir, 'app.js'), 'w');
+            fs.writeSync(fd, ' '.repeat(8388608));
+            fs.writeSync(fd, "require('node:zlib').zstdCompress(Buffer.from('x'),()=>{});");
+            fs.closeSync(fd);
+            const rt = cp.spawnSync(cute, ['analyze', tdir], { encoding: 'utf8' });
+            assert.notEqual(rt.status, 0); assert.equal(rt.stdout, ''); assert.match(rt.stderr, /TruncatedFile/);
+            const rj = cp.spawnSync(cute, ['analyze', tdir, '--json'], { encoding: 'utf8' });
+            assert.notEqual(rj.status, 0);
+            const rep = JSON.parse(rj.stdout);
+            assert.equal(rep.is_complete, false); assert.equal(rep.confidence, 'low');
+            assert.deepEqual(rep.excluded_capabilities, []); assert.ok(rep.included_capabilities.includes('zstd'));
+            assert.equal(rep.export_policy, 'full');
+            const ddir = path.join(tmp, 'deep'); let cur = ddir;
+            for (let i = 0; i < 34; i++) cur = path.join(cur, 'd' + i);
+            fs.mkdirSync(cur, { recursive: true });
+            fs.writeFileSync(path.join(ddir, 'index.js'), 'console.log(1);');
+            const rd = cp.spawnSync(cute, ['analyze', ddir, '--json'], { encoding: 'utf8' });
+            assert.notEqual(rd.status, 0); assert.equal(JSON.parse(rd.stdout).confidence, 'low');
+            const edir = path.join(tmp, 'empty'); fs.mkdirSync(edir);
+            const re = cp.spawnSync(cute, ['analyze', edir, '--json'], { encoding: 'utf8' });
+            assert.notEqual(re.status, 0); assert.equal(JSON.parse(re.stdout).confidence, 'low');
+            const adir = path.join(tmp, 'addon'); fs.mkdirSync(adir);
+            fs.writeFileSync(path.join(adir, 'bad.node'), Buffer.from('corrupt-napi_create_int32'));
+            const ra = cp.spawnSync(cute, ['analyze', adir, '--json'], { encoding: 'utf8' });
+            assert.equal(ra.status, 0); const ar = JSON.parse(ra.stdout);
+            assert.equal(ar.export_policy, 'full'); assert.equal(ar.confidence, 'low');
+          } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+          }
+          NODE_EOF
+          node --check scripts/verify_runtime_plan.cjs
+          node --check scripts/generate_sdk_manifest.cjs
+          node --check scripts/verify_runtime_plan_regressions.cjs
+          moon run scripts/verify_runtime_plan_test.mbtx --target native
+          node scripts/verify_runtime_plan_regressions.cjs
           # Verify CLI errors exit non-zero and write diagnostics to stderr (not stdout)
           set +e
           "$CUTE_BIN" plan nonexistent-profile > /tmp/cute-out.txt 2> /tmp/cute-err.txt
@@ -72,12 +131,13 @@ jobs:
 
       - name: Build & differentially verify MoonBit replacement modules
         run: |
-          moon run scripts/build_moonbit_modules.mbtx --target native -- --verify
-          test -s dist/modules/js2c_overrides.txt
-          grep -q 'nodecute:moonbit-module:punycode' dist/modules/punycode.js
-          grep -q 'nodecute:moonbit-module:querystring' dist/modules/querystring.js
-          grep -q 'nodecute:moonbit-module:path' dist/modules/path.js
-          grep -q 'nodecute:moonbit-module:string_decoder' dist/modules/string_decoder.js
+          CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
+          test -n "$CUTE_BIN"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-diagnostics.toml)" > /tmp/cute-5mod-plan.json
+          moon run scripts/build_moonbit_modules.mbtx --target native -- --plan /tmp/cute-5mod-plan.json --verify
+          node scripts/verify_moonbit_overrides.mjs --plan /tmp/cute-5mod-plan.json --out-dir dist/modules
+          node scripts/test_moonbit_overrides.mjs
+          rm -f /tmp/cute-5mod-plan.json
 
   patch-check:
     runs-on: ubuntu-latest
@@ -106,9 +166,13 @@ jobs:
 
       - name: Build MoonBit replacement modules for js2c override check
         run: |
-          moon run scripts/build_moonbit_modules.mbtx --target native
+          moon build --target native cmd/cute
+          CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
+          test -n "$CUTE_BIN"
+          "$CUTE_BIN" plan-toml "$(cat profiles/cute-moonbit-diagnostics.toml)" > /tmp/cute-5mod-plan.json
+          moon run scripts/build_moonbit_modules.mbtx --target native -- --plan /tmp/cute-5mod-plan.json
 
-      - name: Verify v26.15.0 patch stack (non-destructive js2c overrides + A->B->A reconfigure)
+      - name: Verify v26.15.0 patch stack (non-destructive js2c overrides + same-mode A->B->A reconfigure)
         run: |
           set -euo pipefail
 
@@ -138,16 +202,17 @@ jobs:
             git apply "$p"
           done
 
-          sha256sum lib/punycode.js lib/querystring.js lib/path.js lib/string_decoder.js > /tmp/lib_sha_orig.txt
+          sha256sum lib/diagnostics_channel.js lib/punycode.js lib/querystring.js lib/path.js lib/string_decoder.js > /tmp/lib_sha_orig.txt
           git diff lib/ > /tmp/lib_diff_base.txt
 
-          # Phase A: configure without --js2c-override-file (executable)
-          python3 ./configure.py --ninja \
-            --without-wasi --without-brotli --without-zstd \
+          COMMON_FLAGS="--ninja --without-wasi --without-brotli --without-zstd \
             --without-ssl --without-inspector --without-intl \
             --without-npm --without-sqlite --without-ffi --without-amaro \
             --without-lief --without-node-snapshot --without-node-code-cache \
-            --disable-single-executable-application
+            --disable-single-executable-application"
+
+          # Phase A: same build mode (executable) WITHOUT --js2c-override-file
+          python3 ./configure.py $COMMON_FLAGS
           test -s out/Release/build.ninja
           test -s out/Release/obj/node_base.ninja
           test -s node_js2c_excludes.txt
@@ -157,50 +222,50 @@ jobs:
           grep -q '^lib/internal/crypto/$' node_js2c_excludes.txt
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           assert_not_in_file "--override-file|node_js2c_overrides\.txt" out/Release/obj/node_base.ninja
+          ninja -C out/Release -t commands gen/node_javascript.cc > /tmp/js2c_cmd_a.txt
+          assert_not_in_file "--override-file|node_js2c_overrides\.txt" /tmp/js2c_cmd_a.txt
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt
 
-          # Phase B: reconfigure WITH --js2c-override-file (libnode shared)
-          python3 ./configure.py --ninja --shared \
-            --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" \
-            --without-wasi --without-brotli --without-zstd \
-            --without-ssl --without-inspector --without-intl \
-            --without-npm --without-sqlite --without-ffi --without-amaro \
-            --without-lief --without-node-snapshot --without-node-code-cache \
-            --disable-single-executable-application
+          # Phase B: same build mode (executable) WITH --js2c-override-file
+          python3 ./configure.py $COMMON_FLAGS \
+            --js2c-override-file "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt"
           test -s out/Release/build.ninja
           test -s out/Release/obj/node_base.ninja
-          grep -q 'libnode\.so' out/Release/build.ninja
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           test -s node_js2c_overrides.txt
+          grep -q '^lib/diagnostics_channel\.js=' node_js2c_overrides.txt
           grep -q '^lib/punycode\.js=' node_js2c_overrides.txt
           grep -q '^lib/querystring\.js=' node_js2c_overrides.txt
           grep -q '^lib/path\.js=' node_js2c_overrides.txt
           grep -q '^lib/string_decoder\.js=' node_js2c_overrides.txt
           grep -q -- '--override-file' out/Release/obj/node_base.ninja
           grep -q 'node_js2c_overrides\.txt' out/Release/obj/node_base.ninja
+          grep -q 'dist/modules/diagnostics_channel\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/punycode\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/querystring\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/path\.js' out/Release/obj/node_base.ninja
           grep -q 'dist/modules/string_decoder\.js' out/Release/obj/node_base.ninja
-          # Non-destructive guarantee: upstream lib/*.js must remain untouched
+          node "$GITHUB_WORKSPACE/scripts/verify_moonbit_overrides.mjs" \
+            --plan /tmp/cute-5mod-plan.json \
+            --out-dir "$GITHUB_WORKSPACE/dist/modules" \
+            --ninja out/Release/obj/node_base.ninja
+          ninja -C out/Release -t commands gen/node_javascript.cc > /tmp/js2c_cmd_b.txt
+          grep -q -- '--override-file' /tmp/js2c_cmd_b.txt
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt
 
-          # Phase A': reconfigure back WITHOUT --js2c-override-file
-          python3 ./configure.py --ninja --shared \
-            --without-wasi --without-brotli --without-zstd \
-            --without-ssl --without-inspector --without-intl \
-            --without-npm --without-sqlite --without-ffi --without-amaro \
-            --without-lief --without-node-snapshot --without-node-code-cache \
-            --disable-single-executable-application
+          # Phase A': same build mode (executable) back WITHOUT --js2c-override-file
+          python3 ./configure.py $COMMON_FLAGS
           test -s out/Release/build.ninja
           test -s out/Release/obj/node_base.ninja
           test ! -e node_js2c_overrides.txt
           assert_not_in_file "node_wasi|uvwasi|deps/brotli|deps/zstd" out/Release/build.ninja
           assert_not_in_file "--override-file|node_js2c_overrides\.txt|dist/modules/" out/Release/obj/node_base.ninja
+          ninja -C out/Release -t commands gen/node_javascript.cc > /tmp/js2c_cmd_a2.txt
+          assert_not_in_file "--override-file|node_js2c_overrides\.txt" /tmp/js2c_cmd_a2.txt
           diff -u /tmp/lib_diff_base.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
           sha256sum -c /tmp/lib_sha_orig.txt

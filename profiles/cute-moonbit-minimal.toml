@@ -1,0 +1,54 @@
+[profile]
+name = "cute-moonbit-minimal"
+
+[upstream]
+version = "v26.15.0"
+commit = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+
+[target]
+os = "linux"
+arch = "amd64"
+
+[capabilities]
+include = [
+  "core",
+  "filesystem",
+  "networking",
+  "dns",
+  "http",
+  "compression",
+  "subprocess",
+  "workers",
+]
+exclude = [
+  "crypto",
+  "tls",
+  "inspector",
+  "intl",
+  "sqlite",
+  "ffi",
+  "amaro",
+  "lief",
+  "sea",
+  "npm",
+  "snapshot",
+  "code_cache",
+  "wasi",
+  "brotli",
+  "zstd",
+]
+
+[modules]
+replace = [
+  "path",
+  "punycode",
+  "querystring",
+  "string_decoder",
+]
+
+[build]
+mode = "executable"
+intl = "none"
+lto = false
+strip = true
+js2c_prune = true

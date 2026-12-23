@@ -1,27 +1,28 @@
-# nodecute — Phase P1 Measured Report (`linux-amd64`, Node.js `v26.15.0`)
+# nodecute — Phase P1 Measured Report & Verification Status (`linux-amd64`, Node.js `v26.15.0`)
 
 ## 1. Scope & Patch Stack
 
-Phase P1 extends the verified P0 `--without-wasi` baseline on pinned upstream Node.js **`v26.15.0`** (`d818f1a89471e73fe9d139b743784b7a9d24224c`) with four milestones:
+Phase P1 extends the verified P0 `--without-wasi` baseline on pinned upstream Node.js **`v26.15.0`** (`d818f1a89471e73fe9d139b743784b7a9d24224c`) with:
 
-1. **Pure MoonBit `cute.toml` & Lockfile v1 (`core/profile`, `core/plan`, `cmd/cute`)**: Zero-dependency TOML parser, capability registry with `brotli`/`zstd` and `js2c_excludes` metadata, deterministic JSON Build Plan / Lockfile v1 supporting `executable` and `libnode` targets, and `cute plan-toml <path>`.
-2. **`js2c` Physical Module Pruning (`patches/v26.15.0/0002-js2c-exclude-file.patch`)**: Adds `--exclude-file <path>` with directory-prefix matching to `tools/js2c.cc`, wired through `configure.py` and `node.gyp` (`out/Release/node_js2c_excludes.txt`) so disabled JS modules (`wasi`, `sqlite`, `ffi`, `inspector`, `crypto`, `tls`, `https`, `http2`, etc.) are physically omitted from `out/Release/gen/node_javascript.cc`.
+1. **Pure MoonBit `cute.toml`, Resolver & Lockfile v1 (`core/profile`, `core/resolver`, `core/plan`, `cmd/cute`)**: Zero-dependency TOML parser, capability registry with `brotli`/`zstd` and `js2c_excludes` metadata, implicit cascade exclusion (`crypto` → `tls` → `http2`) with shared configure flag contradiction detection, static `BuildPlan` consistency verification, deterministic JSON Build Plan / Lockfile v1 (`executable`, `libnode`, `libnode-static`), and non-zero exit / `stderr` CLI diagnostics.
+2. **`js2c` Physical Module Pruning (`patches/v26.15.0/0002-js2c-exclude-file.patch`)**: Adds `--exclude-file <path>` with directory-prefix matching to `tools/js2c.cc`, wired through `configure.py` and `node.gyp` (`node_js2c_excludes.txt`) so disabled JS modules (`wasi`, `sqlite`, `ffi`, `inspector`, `crypto`, `tls`, `https`, `http2`, etc.) are physically omitted from `out/Release/gen/node_javascript.cc`.
 3. **Selective Codec Stripping (`patches/v26.15.0/0003-without-zstd-brotli.patch`)**: Adds `--without-brotli` and `--without-zstd`, physically removing `deps/brotli` and `deps/zstd` from compilation and linking, guarding `src/node_zlib.cc` and `src/node_metadata.{h,cc}`, while keeping core `zlib` (`gzip`/`deflate`) intact and throwing `ERR_BROTLI_DISABLED` / `ERR_ZSTD_DISABLED` for excluded codecs.
-4. **`libnode` (`--shared`) CI Verification (`.github/workflows/p1-benchmark.yml`)**: End-to-end `linux-amd64` build, byte measurement, multi-layer physical elimination audit, and 17-case differential compatibility matrix (`PASS`/`FAIL`/`EXCLUDED`) for both standalone `node` and shared `libnode.so.147`.
+4. **Non-Destructive `js2c` Module Override (`patches/v26.15.0/0004-js2c-override-file.patch`)**: Adds `--override-file <path>` directly in `tools/js2c.cc` (`AddModule`) and `node.gyp` (`node_use_js2c_override` + `node_js2c_override_sources`) so MoonBit-compiled replacements (`path`, `punycode`, `querystring`, `string_decoder`) are embedded without mutating upstream `lib/*.js`, verified by an A→B→A reconfigure check in `.github/workflows/ci.yml`.
+5. **Fail-Closed Verification & MoonBit Runtime CI (`.github/workflows/p1-benchmark.yml`, `.github/workflows/moonbit-runtime-verify.yml`)**: End-to-end `linux-amd64` build, byte measurement, multi-layer physical elimination audit, BuildPlan-vs-runtime consistency check (`scripts/verify_runtime_plan.cjs`), and differential compatibility matrix (`PASS`/`FAIL`/`EXCLUDED`/`SKIPPED`).
 
 ## 2. Build Environment & CI References
 
 - **OS / Arch**: `Ubuntu 26.04.1 LTS` (`linux-amd64`, GitHub-hosted `ubuntu-latest`)
 - **Toolchain**: `g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0`, `GNU ld (GNU Binutils for Ubuntu) 2.46`, `ninja 1.13.2`
 - **Compressors**: `gzip 1.14 (-9)`, `brotli 1.2.0 (-q 11)`, `zstd v1.6.0 (-19)`
-- **Verified CI Runs**:
+- **Existing Verified CI Runs (P0 & P1 Baseline)**:
   - P0 baseline: [`#49806964265`](https://github.com/f4ah6o/nodecute/actions/runs/49806964265)
   - P1 `cute-p1-minimal`: [`#49906732379` / job `153808458365`](https://github.com/f4ah6o/nodecute/actions/runs/49906732379/job/153808458365)
   - P1 `upstream-minimal-libnode`: [`#49906732379` / job `153808458087`](https://github.com/f4ah6o/nodecute/actions/runs/49906732379/job/153808458087)
   - P1 `cute-p1-libnode`: [`#49927253604` / job `153881224695`](https://github.com/f4ah6o/nodecute/actions/runs/49927253604/job/153881224695)
 - **Machine-Readable Data**: [`benchmarks/p1-results-v26.15.0-linux-amd64.json`](p1-results-v26.15.0-linux-amd64.json)
 
-## 3. Measured Size Results (Exact Bytes)
+## 3. Existing Measured Size Results (Exact Bytes, P0 & P1)
 
 ### 3.1 Standalone Executable (`node`)
 
@@ -52,7 +53,7 @@ Phase P1 extends the verified P0 `--without-wasi` baseline on pinned upstream No
 | Thin `node` launcher (`stripped`) | 14,464 B | **14,464 B** | 0 B |
 | Peak RSS (`node -e ""`) | 44,940 KB | **44,476 KB** | -464 KB |
 
-## 4. Physical Elimination Verification
+## 4. Physical Elimination Verification (Existing P1 Measured)
 
 | Layer / Check | `upstream-minimal-libnode` | `cute-p1-minimal` | `cute-p1-libnode` |
 | --- | ---: | ---: | ---: |
@@ -65,7 +66,7 @@ Phase P1 extends the verified P0 `--without-wasi` baseline on pinned upstream No
 | `process.versions.zlib` | `true` | **`true`** | **`true`** |
 | `module.builtinModules.length` (`wasi` present) | `65` (`true`) | **`56` (`false`)** | **`56` (`false`)** |
 
-## 5. Differential Compatibility Matrix (17 Cases)
+## 5. Differential Compatibility Matrix (Existing P1 Measured — 17 Cases)
 
 | Category | `upstream-minimal-libnode` | `cute-p1-minimal` | `cute-p1-libnode` |
 | --- | --- | --- | --- |
@@ -74,3 +75,15 @@ Phase P1 extends the verified P0 `--without-wasi` baseline on pinned upstream No
 | `wasi_esm` (`import('node:wasi')`) | `PASS` | **`EXCLUDED`** (`ERR_UNKNOWN_BUILTIN_MODULE`) | **`EXCLUDED`** (`ERR_UNKNOWN_BUILTIN_MODULE`) |
 | `brotli_api` (`zlib.brotliCompressSync`) | `PASS` | **`EXCLUDED`** (`ERR_BROTLI_DISABLED`) | **`EXCLUDED`** (`ERR_BROTLI_DISABLED`) |
 | `zstd_api` (`zlib.zstdCompressSync`) | `PASS` | **`EXCLUDED`** (`ERR_ZSTD_DISABLED`) | **`EXCLUDED`** (`ERR_ZSTD_DISABLED`) |
+
+## 6. New & Unmeasured Benchmarks (Explicit Tracking)
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Non-destructive `js2c --override-file` + A→B→A reconfigure (`ci.yml`) | **VERIFIED (`PASS`)** | Verified via `sha256sum` + `git diff lib/` + `out/Release/obj/node_base.ninja` |
+| 4 MoonBit replacement modules (`path`, `punycode`, `querystring`, `string_decoder`) differential vs `Node.js v26.15.0` | **VERIFIED (`PASS`)** | Bootstrap-isolated VM load + full differential assertions in `ci.yml` |
+| MoonBit-replaced `node` (`cute-moonbit-minimal`) & static `libnode.a` (`cute-moonbit-libnode` + `embedtest`) real build, boot, BuildPlan consistency & differential verification | **INSTRUMENTED (PENDING FIRST PUBLISHED ARTIFACT)** | Workflow `.github/workflows/moonbit-runtime-verify.yml` + `scripts/verify_runtime_plan.cjs` |
+| `macos-arm64` binary sizes, startup, and RSS | **UNMEASURED** | Planned medium-term milestone |
+| LTO + `-ffunction-sections`/`--gc-sections` size, startup, and RSS delta | **UNMEASURED** | Planned medium-term milestone |
+| `snapshot` / `code_cache` on vs. off startup & size comparison | **UNMEASURED** | Planned medium-term milestone |
+| Per-module MoonBit replacement size & microbenchmark performance delta | **UNMEASURED** | Planned medium-term milestone |

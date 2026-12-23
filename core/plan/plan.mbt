@@ -35,6 +35,11 @@ pub(all) struct BuildPlan {
   included_capabilities : Array[String]
   excluded_capabilities : Array[String]
   implicitly_excluded_capabilities : Array[String]
+  export_policy : String
+  gc_sections : Bool
+  lto : String
+  compile_flags : Array[String]
+  link_flags : Array[String]
   strip_binary : Bool
 }
 
@@ -42,6 +47,24 @@ pub(all) struct BuildPlan {
 fn push_unique(arr : Array[String], val : String) -> Unit {
   if !arr.contains(val) {
     arr.push(val)
+  }
+}
+
+///|
+fn check_no_duplicates(
+  items : Array[String],
+  field_name : String,
+  errors : Array[String],
+) -> Unit {
+  let seen : Array[String] = []
+  for item in items {
+    if item == "" {
+      errors.push(field_name + " contains an empty string")
+    } else if seen.contains(item) {
+      errors.push("duplicate entry '" + item + "' in " + field_name)
+    } else {
+      seen.push(item)
+    }
   }
 }
 
@@ -61,7 +84,8 @@ fn matches_js2c_exclude(path : String, excludes : Array[String]) -> Bool {
 
 ///|
 /// Automatically verify internal consistency between `included_capabilities`,
-/// `excluded_capabilities`, `configure_flags`, `js2c_excludes`, and `moonbit_replacements`.
+/// `excluded_capabilities`, `implicitly_excluded_capabilities`, `configure_flags`,
+/// `patches`, `js2c_excludes`, and `moonbit_replacements`.
 /// Catches silent drift where a capability claims to be included even though its
 /// configure flag or builtin JS module is actually disabled/excluded.
 pub fn BuildPlan::verify_consistency(
@@ -70,11 +94,116 @@ pub fn BuildPlan::verify_consistency(
 ) -> Result[Unit, Array[String]] {
   let errors : Array[String] = []
 
-  // 1. Disjointness and full partition over registry capabilities.
+  // 0. Lockfile header, target, and upstream pin checks.
+  if self.lockfile_version != 1 {
+    errors.push(
+      "unsupported lockfile_version: " + self.lockfile_version.to_string(),
+    )
+  }
+  if self.profile_name == "" {
+    errors.push("profile must be a non-empty string")
+  }
+  if self.target == "" {
+    errors.push("target must be a non-empty string")
+  } else {
+    let parts : Array[String] = []
+    for p in self.target.split("-") {
+      parts.push(p.to_owned())
+    }
+    if parts.length() != 2 {
+      errors.push(
+        "invalid target triple '" + self.target + "' (expected '<os>-<arch>')",
+      )
+    } else {
+      let os = parts[0]
+      let arch = parts[1]
+      if os != "linux" && os != "darwin" {
+        errors.push(
+          "unsupported target os '" + os + "' in target '" + self.target + "'",
+        )
+      }
+      if arch != "amd64" &&
+        arch != "x64" &&
+        arch != "arm64" &&
+        arch != "aarch64" {
+        errors.push(
+          "unsupported target arch '" +
+          arch +
+          "' in target '" +
+          self.target +
+          "'",
+        )
+      }
+    }
+  }
+  if self.upstream_tag != reg.upstream_tag {
+    errors.push(
+      "upstream_tag mismatch: got '" +
+      self.upstream_tag +
+      "', expected '" +
+      reg.upstream_tag +
+      "'",
+    )
+  }
+  if self.upstream_commit != reg.upstream_commit {
+    errors.push(
+      "upstream_commit mismatch: got '" +
+      self.upstream_commit +
+      "', expected '" +
+      reg.upstream_commit +
+      "'",
+    )
+  }
+
+  // 1. Duplicate checks, disjointness, and full partition over registry capabilities.
+  check_no_duplicates(self.configure_flags, "configure_flags", errors)
+  check_no_duplicates(self.patches, "patches", errors)
+  check_no_duplicates(self.js2c_excludes, "js2c_excludes", errors)
+  check_no_duplicates(
+    self.included_capabilities, "included_capabilities", errors,
+  )
+  check_no_duplicates(
+    self.excluded_capabilities, "excluded_capabilities", errors,
+  )
+  check_no_duplicates(
+    self.implicitly_excluded_capabilities, "implicitly_excluded_capabilities",
+    errors,
+  )
+  check_no_duplicates(self.compile_flags, "compile_flags", errors)
+  check_no_duplicates(self.link_flags, "link_flags", errors)
+
   for cap_id in self.included_capabilities {
     if self.excluded_capabilities.contains(cap_id) {
       errors.push(
         "capability '" + cap_id + "' appears in both included and excluded lists",
+      )
+    }
+  }
+  for cap_id in self.excluded_capabilities {
+    match reg.find(cap_id) {
+      None =>
+        errors.push("unknown capability in excluded_capabilities: " + cap_id)
+      Some(cap) =>
+        if cap.mandatory {
+          errors.push(
+            "mandatory capability '" +
+            cap_id +
+            "' cannot appear in excluded_capabilities",
+          )
+        }
+    }
+  }
+  for cap_id in self.implicitly_excluded_capabilities {
+    if reg.find(cap_id) is None {
+      errors.push(
+        "unknown capability in implicitly_excluded_capabilities: " + cap_id,
+      )
+    }
+    if !self.excluded_capabilities.contains(cap_id) {
+      errors.push(
+        "implicitly excluded capability '" +
+        cap_id +
+        "' is missing from excluded_capabilities",
       )
     }
   }
@@ -87,6 +216,15 @@ pub fn BuildPlan::verify_consistency(
       )
     }
   }
+  for mand_id in reg.mandatory_ids() {
+    if !self.included_capabilities.contains(mand_id) {
+      errors.push(
+        "mandatory capability '" +
+        mand_id +
+        "' is missing from included_capabilities",
+      )
+    }
+  }
 
   // 2. Every included capability must have:
   //    - all Required/Bootstrap dependencies included
@@ -94,7 +232,8 @@ pub fn BuildPlan::verify_consistency(
   //    - none of its js_modules stripped by js2c_excludes
   for cap_id in self.included_capabilities {
     match reg.find(cap_id) {
-      None => errors.push("unknown capability in included_capabilities: " + cap_id)
+      None =>
+        errors.push("unknown capability in included_capabilities: " + cap_id)
       Some(cap) => {
         for dep in cap.deps {
           match dep.kind {
@@ -140,7 +279,74 @@ pub fn BuildPlan::verify_consistency(
     }
   }
 
-  // 3. Intl flag consistency.
+  // 3. Patch stack ordering and required patch presence.
+  for i = 1; i < self.patches.length(); i = i + 1 {
+    if self.patches[i - 1].lexical_compare(self.patches[i]) > 0 {
+      errors.push(
+        "patches are not in canonical ascending order: '" +
+        self.patches[i - 1] +
+        "' before '" +
+        self.patches[i] +
+        "'",
+      )
+    }
+  }
+  for cap_id in self.excluded_capabilities {
+    match reg.find(cap_id) {
+      Some(cap) =>
+        match cap.removal {
+          PatchFull(flag, patch_path) => {
+            if !self.configure_flags.contains(flag) {
+              errors.push(
+                "excluded capability '" +
+                cap_id +
+                "' is missing required configure flag '" +
+                flag +
+                "'",
+              )
+            }
+            if !self.patches.contains(patch_path) {
+              errors.push(
+                "excluded capability '" +
+                cap_id +
+                "' is missing required patch '" +
+                patch_path +
+                "'",
+              )
+            }
+          }
+          UpstreamFull(flag) | UpstreamNativeOnly(flag) =>
+            if !self.configure_flags.contains(flag) {
+              errors.push(
+                "excluded capability '" +
+                cap_id +
+                "' is missing required configure flag '" +
+                flag +
+                "'",
+              )
+            }
+          MandatoryBootstrap | Unverified => ()
+        }
+      None => ()
+    }
+  }
+  if self.js2c_excludes.length() > 0 && !self.patches.contains(patch_0002_js2c) {
+    errors.push(
+      "js2c_excludes is non-empty but required patch '" +
+      patch_0002_js2c +
+      "' is missing",
+    )
+  }
+  if self.moonbit_replacements.length() > 0 &&
+    !self.patches.contains(patch_0004_js2c_override) {
+    errors.push(
+      "moonbit_replacements is non-empty but required patch '" +
+      patch_0004_js2c_override +
+      "' is missing",
+    )
+  }
+
+  // 4. Intl flag consistency.
   let has_without_intl = self.configure_flags.contains("--without-intl")
   let mut has_with_intl = false
   for f in self.configure_flags {
@@ -158,17 +364,21 @@ pub fn BuildPlan::verify_consistency(
     errors.push("included capability 'intl' conflicts with --without-intl")
   }
 
-  // 4. Build mode vs link flags consistency.
+  // 5. Build mode vs link flags consistency.
   let has_shared = self.configure_flags.contains("--shared")
   let has_static = self.configure_flags.contains("--enable-static")
   match self.build_mode {
     "libnode" =>
       if !has_shared || has_static {
-        errors.push("build_mode 'libnode' requires --shared and forbids --enable-static")
+        errors.push(
+          "build_mode 'libnode' requires --shared and forbids --enable-static",
+        )
       }
     "libnode-static" =>
       if !has_static || has_shared {
-        errors.push("build_mode 'libnode-static' requires --enable-static and forbids --shared")
+        errors.push(
+          "build_mode 'libnode-static' requires --enable-static and forbids --shared",
+        )
       }
     "executable" =>
       if has_shared || has_static {
@@ -177,12 +387,94 @@ pub fn BuildPlan::verify_consistency(
     other => errors.push("unknown build_mode: " + other)
   }
 
-  // 5. MoonBit replacements must belong to included capabilities and not be js2c-excluded.
+  // 5b. Export policy, section GC, and LTO consistency.
+  match self.export_policy {
+    "none" | "napi-only" | "full" => ()
+    other => errors.push("unknown export_policy: " + other)
+  }
+  match self.lto {
+    "none" | "thin" | "full" => ()
+    other => errors.push("unknown lto mode: " + other)
+  }
+  let has_enable_lto = self.configure_flags.contains("--enable-lto")
+  if self.lto == "full" && !has_enable_lto {
+    errors.push("lto 'full' requires --enable-lto in configure_flags")
+  } else if self.lto != "full" && has_enable_lto {
+    errors.push("lto '" + self.lto + "' forbids --enable-lto in configure_flags")
+  }
+  let expected_compile = compute_compile_flags(self.gc_sections, self.lto)
+  if self.compile_flags != expected_compile {
+    errors.push(
+      "compile_flags mismatch: got [" +
+      self.compile_flags.join(", ") +
+      "], expected [" +
+      expected_compile.join(", ") +
+      "]",
+    )
+  }
+  let expected_link = compute_link_flags(
+    self.target,
+    self.export_policy,
+    self.gc_sections,
+    self.lto,
+  )
+  if self.link_flags != expected_link {
+    errors.push(
+      "link_flags mismatch: got [" +
+      self.link_flags.join(", ") +
+      "], expected [" +
+      expected_link.join(", ") +
+      "]",
+    )
+  }
+
+  // 6. MoonBit replacements must belong to included capabilities, match registry metadata,
+  //    have no duplicates, and not be js2c-excluded.
   let rep_reg = @replace.v26_15_0_replacements()
+  let seen_reps : Array[String] = []
   for rep in self.moonbit_replacements {
+    if seen_reps.contains(rep.module_id) {
+      errors.push("duplicate moonbit replacement module: " + rep.module_id)
+    } else {
+      seen_reps.push(rep.module_id)
+    }
     match rep_reg.find(rep.module_id) {
-      None => errors.push("unknown moonbit replacement module: " + rep.module_id)
+      None =>
+        errors.push("unknown moonbit replacement module: " + rep.module_id)
       Some(m) => {
+        if rep.upstream_path != m.upstream_lib_path {
+          errors.push(
+            "moonbit replacement '" +
+            rep.module_id +
+            "' upstream_path mismatch: got '" +
+            rep.upstream_path +
+            "', expected '" +
+            m.upstream_lib_path +
+            "'",
+          )
+        }
+        if rep.moonbit_package != m.moonbit_package {
+          errors.push(
+            "moonbit replacement '" +
+            rep.module_id +
+            "' moonbit_package mismatch: got '" +
+            rep.moonbit_package +
+            "', expected '" +
+            m.moonbit_package +
+            "'",
+          )
+        }
+        if rep.artifact_path != m.artifact_path {
+          errors.push(
+            "moonbit replacement '" +
+            rep.module_id +
+            "' artifact_path mismatch: got '" +
+            rep.artifact_path +
+            "', expected '" +
+            m.artifact_path +
+            "'",
+          )
+        }
         if !self.included_capabilities.contains(m.capability) {
           errors.push(
             "moonbit replacement '" +
@@ -209,6 +501,231 @@ pub fn BuildPlan::verify_consistency(
     Ok(())
   } else {
     Err(errors)
+  }
+}
+
+///|
+fn require_json_string(
+  obj : Map[String, Json],
+  key : String,
+  errors : Array[String],
+) -> String {
+  match obj.get(key) {
+    Some(String(s)) => s
+    Some(_) => {
+      errors.push("field '" + key + "' must be a string")
+      ""
+    }
+    None => {
+      errors.push("missing required field '" + key + "'")
+      ""
+    }
+  }
+}
+
+///|
+fn require_json_bool(
+  obj : Map[String, Json],
+  key : String,
+  errors : Array[String],
+) -> Bool {
+  match obj.get(key) {
+    Some(True) => true
+    Some(False) => false
+    Some(_) => {
+      errors.push("field '" + key + "' must be a boolean")
+      false
+    }
+    None => {
+      errors.push("missing required field '" + key + "'")
+      false
+    }
+  }
+}
+
+///|
+fn require_json_int(
+  obj : Map[String, Json],
+  key : String,
+  errors : Array[String],
+) -> Int {
+  match obj.get(key) {
+    Some(Number(n, ..)) => {
+      let i = n.to_int()
+      if i.to_double() != n {
+        errors.push("field '" + key + "' must be an integer")
+        -1
+      } else {
+        i
+      }
+    }
+    Some(_) => {
+      errors.push("field '" + key + "' must be an integer")
+      -1
+    }
+    None => {
+      errors.push("missing required field '" + key + "'")
+      -1
+    }
+  }
+}
+
+///|
+fn require_json_str_array(
+  obj : Map[String, Json],
+  key : String,
+  errors : Array[String],
+) -> Array[String] {
+  let out : Array[String] = []
+  match obj.get(key) {
+    Some(Array(items)) =>
+      for idx = 0; idx < items.length(); idx = idx + 1 {
+        match items[idx] {
+          String(s) => out.push(s)
+          _ =>
+            errors.push(
+              "field '" + key + "[" + idx.to_string() + "]' must be a string",
+            )
+        }
+      }
+    Some(_) => errors.push("field '" + key + "' must be an array of strings")
+    None => errors.push("missing required field '" + key + "'")
+  }
+  out
+}
+
+///|
+fn require_json_replacements(
+  obj : Map[String, Json],
+  key : String,
+  errors : Array[String],
+) -> Array[ModuleReplacement] {
+  let out : Array[ModuleReplacement] = []
+  match obj.get(key) {
+    Some(Array(items)) =>
+      for idx = 0; idx < items.length(); idx = idx + 1 {
+        match items[idx] {
+          Object(m) => {
+            let prefix = key + "[" + idx.to_string() + "]"
+            let allowed = [
+              "module", "upstream_path", "moonbit_package", "artifact_path",
+            ]
+            for entry in m {
+              if !allowed.contains(entry.0) {
+                errors.push(
+                  "unknown field '" + entry.0 + "' in " + prefix,
+                )
+              }
+            }
+            let module_id = require_json_string(m, "module", errors)
+            let upstream_path = require_json_string(m, "upstream_path", errors)
+            let moonbit_package = require_json_string(
+              m, "moonbit_package", errors,
+            )
+            let artifact_path = require_json_string(m, "artifact_path", errors)
+            out.push({
+              module_id,
+              upstream_path,
+              moonbit_package,
+              artifact_path,
+            })
+          }
+          _ =>
+            errors.push(
+              "field '" + key + "[" + idx.to_string() + "]' must be an object",
+            )
+        }
+      }
+    Some(_) => errors.push("field '" + key + "' must be an array")
+    None => errors.push("missing required field '" + key + "'")
+  }
+  out
+}
+
+///|
+/// Strictly parse and validate a BuildPlan JSON lockfile against `reg`.
+/// Why not default missing arrays to empty: silent defaults let truncated or
+/// malformed plans bypass capability, patch, and replacement verification.
+pub fn BuildPlan::from_json_string(
+  json_text : String,
+  reg : @capability.Registry,
+) -> Result[BuildPlan, Array[String]] {
+  let parsed : Json = @json.parse(json_text) catch {
+    err => return Err(["invalid BuildPlan JSON: " + err.to_string()])
+  }
+  let obj = match parsed {
+    Object(m) => m
+    _ => return Err(["BuildPlan JSON root must be an object"])
+  }
+  let errors : Array[String] = []
+  let allowed_keys = [
+    "lockfile_version", "profile", "target", "build_mode", "upstream_tag",
+    "upstream_commit", "configure_flags", "patches", "js2c_excludes",
+    "moonbit_replacements", "included_capabilities", "excluded_capabilities",
+    "implicitly_excluded_capabilities", "export_policy", "gc_sections", "lto",
+    "compile_flags", "link_flags", "strip_binary",
+  ]
+  for entry in obj {
+    if !allowed_keys.contains(entry.0) {
+      errors.push("unknown top-level BuildPlan field '" + entry.0 + "'")
+    }
+  }
+  let lockfile_version = require_json_int(obj, "lockfile_version", errors)
+  let profile_name = require_json_string(obj, "profile", errors)
+  let target = require_json_string(obj, "target", errors)
+  let build_mode = require_json_string(obj, "build_mode", errors)
+  let upstream_tag = require_json_string(obj, "upstream_tag", errors)
+  let upstream_commit = require_json_string(obj, "upstream_commit", errors)
+  let configure_flags = require_json_str_array(obj, "configure_flags", errors)
+  let patches = require_json_str_array(obj, "patches", errors)
+  let js2c_excludes = require_json_str_array(obj, "js2c_excludes", errors)
+  let moonbit_replacements = require_json_replacements(
+    obj, "moonbit_replacements", errors,
+  )
+  let included_capabilities = require_json_str_array(
+    obj, "included_capabilities", errors,
+  )
+  let excluded_capabilities = require_json_str_array(
+    obj, "excluded_capabilities", errors,
+  )
+  let implicitly_excluded_capabilities = require_json_str_array(
+    obj, "implicitly_excluded_capabilities", errors,
+  )
+  let export_policy = require_json_string(obj, "export_policy", errors)
+  let gc_sections = require_json_bool(obj, "gc_sections", errors)
+  let lto = require_json_string(obj, "lto", errors)
+  let compile_flags = require_json_str_array(obj, "compile_flags", errors)
+  let link_flags = require_json_str_array(obj, "link_flags", errors)
+  let strip_binary = require_json_bool(obj, "strip_binary", errors)
+
+  if !errors.is_empty() {
+    return Err(errors)
+  }
+
+  let bp : BuildPlan = {
+    lockfile_version,
+    profile_name,
+    target,
+    build_mode,
+    upstream_tag,
+    upstream_commit,
+    configure_flags,
+    patches,
+    js2c_excludes,
+    moonbit_replacements,
+    included_capabilities,
+    excluded_capabilities,
+    implicitly_excluded_capabilities,
+    export_policy,
+    gc_sections,
+    lto,
+    compile_flags,
+    link_flags,
+    strip_binary,
+  }
+  match bp.verify_consistency(reg) {
+    Ok(_) => Ok(bp)
+    Err(consistency_errs) => Err(consistency_errs)
   }
 }
 
@@ -290,7 +807,7 @@ pub fn build_plan(
       push_unique(flags, "--with-intl=" + resolved.intl_mode)
     }
   }
-  if resolved.lto {
+  if resolved.lto_mode == "full" {
     push_unique(flags, "--enable-lto")
   }
   flags.sort_by(fn(a, b) { a.lexical_compare(b) })
@@ -303,6 +820,16 @@ pub fn build_plan(
   } else {
     "executable"
   }
+  let compile_flags = compute_compile_flags(
+    resolved.gc_sections,
+    resolved.lto_mode,
+  )
+  let link_flags = compute_link_flags(
+    resolved.target,
+    resolved.export_policy,
+    resolved.gc_sections,
+    resolved.lto_mode,
+  )
   {
     lockfile_version: 1,
     profile_name: resolved.profile_name,
@@ -317,6 +844,11 @@ pub fn build_plan(
     included_capabilities: resolved.included,
     excluded_capabilities: resolved.excluded,
     implicitly_excluded_capabilities: resolved.implicitly_excluded,
+    export_policy: resolved.export_policy,
+    gc_sections: resolved.gc_sections,
+    lto: resolved.lto_mode,
+    compile_flags,
+    link_flags,
     strip_binary: resolved.strip,
   }
 }
@@ -405,6 +937,11 @@ pub fn BuildPlan::to_json_string(self : BuildPlan) -> String {
     "implicitly_excluded_capabilities": json_str_array(
       self.implicitly_excluded_capabilities,
     ),
+    "export_policy": Json::string(self.export_policy),
+    "gc_sections": Json::boolean(self.gc_sections),
+    "lto": Json::string(self.lto),
+    "compile_flags": json_str_array(self.compile_flags),
+    "link_flags": json_str_array(self.link_flags),
     "strip_binary": Json::boolean(self.strip_binary),
   }
   Json::object(obj).stringify(indent=2)
@@ -424,6 +961,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: false,
         target: "linux-amd64",
         apply_js2c_excludes: false,
@@ -441,6 +981,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: false,
@@ -458,6 +1001,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: false,
@@ -476,6 +1022,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -494,6 +1043,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -511,6 +1063,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: true,
+        lto_mode: "full",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -527,6 +1082,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: false,
         intl_mode: "",
         lto: true,
+        lto_mode: "full",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -547,6 +1105,53 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: true,
         intl_mode: "small-icu",
         lto: false,
+        lto_mode: "none",
+        export_policy: "napi-only",
+        gc_sections: true,
+        strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: true,
+      })
+    "cute-emoon-dsh" =>
+      Some({
+        name: "cute-emoon-dsh",
+        include_caps: [
+          "core", "filesystem", "networking", "dns", "http", "http2", "crypto",
+          "tls", "compression", "subprocess", "workers", "intl", "zstd",
+        ],
+        exclude_caps: [
+          "inspector", "sqlite", "ffi", "amaro", "lief", "sea", "npm",
+          "snapshot", "code_cache", "wasi", "brotli",
+        ],
+        replace_modules: [],
+        shared: false,
+        static_lib: true,
+        intl_mode: "small-icu",
+        lto: false,
+        lto_mode: "none",
+        export_policy: "napi-only",
+        gc_sections: true,
+        strip: true,
+        target: "linux-amd64",
+        apply_js2c_excludes: true,
+      })
+    "cute-moonbit-minimal" =>
+      Some({
+        name: "cute-moonbit-minimal",
+        include_caps: ["core", "filesystem"],
+        exclude_caps: [
+          "crypto", "tls", "inspector", "intl", "sqlite", "ffi", "amaro",
+          "lief", "sea", "npm", "snapshot", "code_cache", "wasi", "brotli",
+          "zstd",
+        ],
+        replace_modules: ["path", "punycode", "querystring", "string_decoder"],
+        shared: false,
+        static_lib: false,
+        intl_mode: "",
+        lto: false,
+        lto_mode: "none",
+        export_policy: "full",
+        gc_sections: false,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
@@ -567,6 +1172,9 @@ pub fn builtin_profile(name : String) -> @resolver.ProfileSpec? {
         static_lib: true,
         intl_mode: "small-icu",
         lto: false,
+        lto_mode: "none",
+        export_policy: "napi-only",
+        gc_sections: true,
         strip: true,
         target: "linux-amd64",
         apply_js2c_excludes: true,
