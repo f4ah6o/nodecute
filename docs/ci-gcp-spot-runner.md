@@ -23,18 +23,14 @@ This lets you spend monthly Google Cloud credits (e.g., \$10/month included with
 
 ## Minimal GCP Setup (Ubuntu 24.04, GCC 13.3)
 
-### 1. Create a Spot VM with a persistent cache disk
+### 1. Create a Spot VM with a single low-cost disk
+
+Persistent disks are still billed while a VM is stopped. Using a single `pd-standard` boot disk (80GB ≈ \$3.20/month in `us-central1` at \$0.04/GB) avoids burning a \$10/month credit on idle storage (two `pd-balanced` disks totaling 110GB would cost ~\$11/month even when stopped).
 
 ```bash
 PROJECT_ID="<your-gcp-project-id>"
 ZONE="us-central1-a"
 VM_NAME="nodecute-ci-spot"
-
-gcloud compute disks create "${VM_NAME}-cache" \
-  --project="$PROJECT_ID" \
-  --zone="$ZONE" \
-  --type=pd-balanced \
-  --size=50GB
 
 gcloud compute instances create "$VM_NAME" \
   --project="$PROJECT_ID" \
@@ -44,18 +40,16 @@ gcloud compute instances create "$VM_NAME" \
   --instance-termination-action=STOP \
   --image-family=ubuntu-2404-lts-amd64 \
   --image-project=ubuntu-os-cloud \
-  --boot-disk-size=60GB \
-  --disk=name="${VM_NAME}-cache",device-name=nodecute-cache,mode=rw
+  --boot-disk-type=pd-standard \
+  --boot-disk-size=80GB
 ```
 
-> Cost tip: Stop the VM immediately when idle (or attach an idle-shutdown cron/systemd timer) so \$10/month lasts ~20–24 hours of active `c4-highcpu-16` / `c4-standard-16` Spot compute.
+> Cost tip: Add the idle auto-shutdown timer in Step 3b below so the VM stops automatically when no job is running (CPU/memory billing drops to \$0 while stopped). If you want \$0/month idle storage instead, delete the VM/disk after runs and store `ccache` in Cloud Storage Standard (\$0.02/GB/month).
 
-### 2. Mount cache disk & install build toolchain (inside the VM)
+### 2. Create cache directory & install build toolchain (inside the VM)
 
 ```bash
-sudo mkfs.ext4 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard /dev/disk/by-id/google-nodecute-cache
 sudo mkdir -p /mnt/nodecute-cache/ccache
-sudo mount -o discard,defaults /dev/disk/by-id/google-nodecute-cache /mnt/nodecute-cache
 sudo chown -R "$USER:$USER" /mnt/nodecute-cache
 
 sudo apt-get update
@@ -76,6 +70,31 @@ In GitHub: **Settings → Actions → Runners → New self-hosted runner** (Linu
 ```
 
 Start the runner with `./run.sh` (or install as a service with `sudo ./svc.sh install && sudo ./svc.sh start`).
+
+### 3b. Auto-shutdown when idle (optional, recommended)
+
+Stop the VM automatically after 15 minutes with no active `Runner.Worker` process so CPU/memory billing only accrues during builds:
+
+```bash
+sudo tee /usr/local/bin/nodecute-idle-shutdown.sh > /dev/null << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+STAMP="/run/nodecute-runner-last-active"
+IDLE_LIMIT_SEC=900
+NOW=$(date +%s)
+if pgrep -f "Runner.Worker" > /dev/null 2>&1 || [ ! -f "$STAMP" ]; then
+  echo "$NOW" > "$STAMP"
+  exit 0
+fi
+LAST=$(cat "$STAMP")
+if [ $((NOW - LAST)) -ge "$IDLE_LIMIT_SEC" ]; then
+  shutdown -h now "nodecute CI runner idle for ${IDLE_LIMIT_SEC}s"
+fi
+EOF
+sudo chmod +x /usr/local/bin/nodecute-idle-shutdown.sh
+
+echo '* * * * * root /usr/local/bin/nodecute-idle-shutdown.sh' | sudo tee /etc/cron.d/nodecute-idle-shutdown > /dev/null
+```
 
 ### 4. Enable in repository settings
 
