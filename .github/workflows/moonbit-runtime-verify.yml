@@ -271,42 +271,14 @@ jobs:
           test -s ${{ runner.temp }}/nodecute-artifacts/upstream-diff.json
           test -s ${{ runner.temp }}/nodecute-artifacts/upstream-diff.meta.json
 
-      - name: Configure ccache location and shared settings
-        shell: bash
-        run: |
-          if [ -d /mnt/nodecute-cache/ccache ] && [ -w /mnt/nodecute-cache/ccache ]; then
-            echo "CCACHE_DIR=/mnt/nodecute-cache/ccache" >> "$GITHUB_ENV"
-            echo "CCACHE_MAXSIZE=12G" >> "$GITHUB_ENV"
-            echo "Using persistent local ccache at /mnt/nodecute-cache/ccache"
-          else
-            echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
-            echo "CCACHE_MAXSIZE=4G" >> "$GITHUB_ENV"
-          fi
-          echo "CCACHE_BASEDIR=${{ runner.temp }}/node-src" >> "$GITHUB_ENV"
-          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
-          # Spend less CPU compressing newly compiled objects on cold builds.
-          echo "CCACHE_COMPRESSLEVEL=1" >> "$GITHUB_ENV"
-
-      - name: Restore ccache
-        if: needs.plan-ci.outputs.use_gcp_spot != 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.ccache
-          key: ccache-moonbit-v26.15.0-gcc13-shared-${{ hashFiles('patches/v26.15.0/**') }}-${{ matrix.name }}
-          restore-keys: |
-            ccache-moonbit-v26.15.0-gcc13-shared-${{ hashFiles('patches/v26.15.0/**') }}-${{ matrix.name }}
-            ccache-moonbit-v26.15.0-gcc13-shared-${{ hashFiles('patches/v26.15.0/**') }}-
-            ccache-moonbit-v26.15.0-gcc13-${{ matrix.name }}-
-            ccache-moonbit-v26.15.0-gcc13-shared-
-
       - name: Clone pinned Node.js v26.15.0 and apply patch stack
         run: bash scripts/checkout_runtime_node.sh
 
       - name: Configure and build (${{ matrix.name }} / ${{ matrix.mode }})
         run: |
           set -euo pipefail
-          export CC="ccache gcc-13"
-          export CXX="ccache g++-13"
+          export CC=/usr/bin/gcc-13
+          export CXX=/usr/bin/g++-13
           GXX_MAJOR="$(g++-13 -dumpversion | cut -d. -f1)"
           test "$GXX_MAJOR" = "13"
           {
@@ -316,7 +288,9 @@ jobs:
             g++-13 --version | head -n 1
             uname -a
           } | tee "${{ runner.temp }}/nodecute-artifacts/toolchain-${{ matrix.name }}.txt"
-          ccache -z
+          export CCACHE_DISABLE=1
+          echo "Clean build: CC=$CC CXX=$CXX CCACHE_DISABLE=$CCACHE_DISABLE"
+          test ! -d out/Release
 
           cd ${{ runner.temp }}/node-src
           sha256sum lib/diagnostics_channel.js lib/path.js lib/punycode.js lib/querystring.js lib/string_decoder.js > ${{ runner.temp }}/lib_sha_before.txt
@@ -371,7 +345,6 @@ jobs:
           ninja -C out/Release -j "$JOBS" ${{ matrix.ninja_targets }}
           T2=$(date +%s)
 
-          ccache -s | tee ${{ runner.temp }}/nodecute-artifacts/ccache-stats-${{ matrix.name }}.txt
           df -h / "$RUNNER_TEMP" | tee ${{ runner.temp }}/nodecute-artifacts/disk-${{ matrix.name }}.txt
           python3 - "$((T1 - T0))" "$((T2 - T1))" "$JOBS" "${{ matrix.name }}" << 'PY'
           import json, sys
