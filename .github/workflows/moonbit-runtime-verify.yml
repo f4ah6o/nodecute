@@ -152,20 +152,35 @@ jobs:
       id-token: write
     steps:
       - uses: google-github-actions/auth@v2
+        id: auth
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
-      - uses: google-github-actions/setup-gcloud@v2
+          token_format: access_token
+          create_credentials_file: false
       - name: Start runner VM if stopped
         env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           ZONE: ${{ vars.GCP_ZONE || 'us-central1-a' }}
           VM_NAME: ${{ vars.GCP_VM_NAME || 'nodecute-ci-spot' }}
         run: |
-          status=$(gcloud compute instances describe "$VM_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='value(status)')
-          if [ "$status" != "RUNNING" ]; then
-            gcloud compute instances start "$VM_NAME" --project="$PROJECT_ID" --zone="$ZONE"
+          set -euo pipefail
+          vm="https://compute.googleapis.com/compute/v1/projects/$PROJECT_ID/zones/$ZONE/instances/$VM_NAME"
+          api() {
+            curl -fsS --max-time 20 -H "Authorization: Bearer $ACCESS_TOKEN" "$@"
+          }
+          state=$(api "$vm" | jq -er .status)
+          if [[ "$state" == TERMINATED ]]; then
+            api -X POST "$vm/start" | jq -e 'has("error") | not' >/dev/null
           fi
+          for _ in {1..45}; do
+            state=$(api "$vm" | jq -er .status)
+            if [[ "$state" == RUNNING ]]; then exit 0; fi
+            sleep 2
+          done
+          echo "::error::Runner failed to start ($state)"
+          exit 1
 
   verify-moonbit-runtime:
     needs: [plan-ci, wake-gcp-runner]
@@ -193,6 +208,7 @@ jobs:
           node-version: "26.15.0"
 
       - name: Cache MoonBit toolchain
+        if: needs.plan-ci.outputs.use_gcp_spot != 'true'
         id: cache-moon
         uses: actions/cache@v4
         with:
@@ -213,6 +229,11 @@ jobs:
 
       - name: Install build tools
         run: |
+          missing=0
+          for tool in ninja ccache python3 g++ g++-13 gcc-13 nm strip ar readelf; do
+            command -v "$tool" >/dev/null || missing=1
+          done
+          if [[ "$missing" == 0 ]]; then exit 0; fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             ninja-build ccache python3 g++ g++-13 gcc-13 binutils
@@ -263,7 +284,8 @@ jobs:
           fi
           echo "CCACHE_BASEDIR=${{ runner.temp }}/node-src" >> "$GITHUB_ENV"
           echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
-          echo "CCACHE_COMPRESSLEVEL=6" >> "$GITHUB_ENV"
+          # Spend less CPU compressing newly compiled objects on cold builds.
+          echo "CCACHE_COMPRESSLEVEL=1" >> "$GITHUB_ENV"
 
       - name: Restore ccache
         if: needs.plan-ci.outputs.use_gcp_spot != 'true'
@@ -278,15 +300,7 @@ jobs:
             ccache-moonbit-v26.15.0-gcc13-shared-
 
       - name: Clone pinned Node.js v26.15.0 and apply patch stack
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git ${{ runner.temp }}/node-src
-          cd ${{ runner.temp }}/node-src
-          test "$(git rev-parse HEAD)" = "d818f1a89471e73fe9d139b743784b7a9d24224c"
-          for p in "$GITHUB_WORKSPACE"/patches/v26.15.0/*.patch; do
-            echo "Applying $p"
-            git apply "$p"
-          done
+        run: bash scripts/checkout_runtime_node.sh
 
       - name: Configure and build (${{ matrix.name }} / ${{ matrix.mode }})
         run: |
@@ -353,6 +367,7 @@ jobs:
           sha256sum -c ${{ runner.temp }}/lib_sha_before.txt
 
           JOBS=$(nproc)
+          export NINJA_STATUS="[%f/%t %es] "
           ninja -C out/Release -j "$JOBS" ${{ matrix.ninja_targets }}
           T2=$(date +%s)
 
@@ -367,6 +382,14 @@ jobs:
               "compile_and_link_sec": build_s,
               "parallel_jobs": jobs,
           }
+          # Ninja tasks overlap. Report wall time spans separately from summed task times.
+          with open("out/Release/.ninja_log") as log:
+              rows = [line.rstrip().split("\t") for line in log if not line.startswith("#")]
+          objects = [(int(r[0]), int(r[1])) for r in rows if r[3].endswith(".o")]
+          if objects:
+              out["object_span_ms"] = max(t for _, t in objects) - min(t for t, _ in objects)
+          out["final_link_ms"] = {r[3]: int(r[1])-int(r[0]) for r in rows if r[3] in ("node", "embedtest")}
+          print(json.dumps(out))
           with open(f"${{ runner.temp }}/nodecute-artifacts/build-telemetry-{name}.json", "w") as f:
               json.dump(out, f, indent=2)
           PY
