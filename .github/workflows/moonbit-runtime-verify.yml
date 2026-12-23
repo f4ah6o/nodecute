@@ -2,7 +2,24 @@ name: MoonBit Runtime Verification (node + static libnode.a)
 
 on:
   workflow_dispatch:
+    inputs:
+      profile_set:
+        description: "Matrix profile set to run (fast: 2 representative profiles, full: all 4 profiles)"
+        type: choice
+        options:
+          - fast
+          - full
+        default: full
+      use_gcp_spot:
+        description: "Runner target (auto: follow GCP_SPOT_RUNNER_ENABLED repo variable)"
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
+        default: auto
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - 'core/**'
       - 'cmd/cute/**'
@@ -24,34 +41,108 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  plan-ci:
+    name: Resolve runner target and matrix profile set
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:full-matrix'
+    outputs:
+      runs_on: ${{ steps.resolve.outputs.runs_on }}
+      use_gcp_spot: ${{ steps.resolve.outputs.use_gcp_spot }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      profile_set: ${{ steps.resolve.outputs.profile_set }}
+    steps:
+      - id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PROFILE_SET: ${{ inputs.profile_set }}
+          INPUT_USE_GCP_SPOT: ${{ inputs.use_gcp_spot }}
+          VAR_GCP_SPOT_ENABLED: ${{ vars.GCP_SPOT_RUNNER_ENABLED }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          python3 - << 'PY'
+          import json, os
+
+          event_name = os.environ["EVENT_NAME"]
+          input_profile = os.environ.get("INPUT_PROFILE_SET") or ""
+          input_gcp = os.environ.get("INPUT_USE_GCP_SPOT") or "auto"
+          var_gcp = (os.environ.get("VAR_GCP_SPOT_ENABLED") or "").strip().lower()
+          pr_head_repo = os.environ.get("PR_HEAD_REPO") or ""
+          this_repo = os.environ.get("THIS_REPO") or ""
+          labels = json.loads(os.environ.get("PR_LABELS_JSON") or "[]")
+
+          # Safety guard: never route fork PR code onto self-hosted GCP Spot runners.
+          is_same_repo = (event_name == "workflow_dispatch") or (pr_head_repo == this_repo and pr_head_repo != "")
+          if input_gcp == "true":
+              want_gcp = True
+          elif input_gcp == "false":
+              want_gcp = False
+          else:
+              want_gcp = (var_gcp == "true")
+          use_gcp = bool(want_gcp and is_same_repo)
+
+          runs_on = ["self-hosted", "linux", "x64", "gcp-spot"] if use_gcp else ["ubuntu-24.04"]
+
+          if event_name == "workflow_dispatch":
+              profile_set = input_profile or "full"
+          elif "ci:full-matrix" in labels:
+              profile_set = "full"
+          else:
+              profile_set = "fast"
+
+          fast_profiles = [
+              {
+                  "name": "cute-moonbit-minimal",
+                  "profile_toml": "profiles/cute-moonbit-minimal.toml",
+                  "mode": "executable",
+                  "ninja_targets": "node",
+              },
+              {
+                  "name": "cute-emoon-dsh",
+                  "profile_toml": "profiles/cute-emoon-dsh.toml",
+                  "mode": "libnode-static",
+                  "ninja_targets": "libnode embedtest",
+              },
+          ]
+          full_profiles = fast_profiles + [
+              {
+                  "name": "cute-moonbit-diagnostics",
+                  "profile_toml": "profiles/cute-moonbit-diagnostics.toml",
+                  "mode": "executable",
+                  "ninja_targets": "node",
+              },
+              {
+                  "name": "cute-moonbit-libnode",
+                  "profile_toml": "profiles/cute-moonbit-libnode.toml",
+                  "mode": "libnode-static",
+                  "ninja_targets": "libnode embedtest",
+              },
+          ]
+          matrix = {"include": full_profiles if profile_set == "full" else fast_profiles}
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"runs_on={json.dumps(runs_on)}\n")
+              fh.write(f"use_gcp_spot={'true' if use_gcp else 'false'}\n")
+              fh.write(f"profile_set={profile_set}\n")
+              fh.write(f"matrix={json.dumps(matrix)}\n")
+
+          print(f"Resolved CI plan: profile_set={profile_set}, use_gcp_spot={use_gcp}, runs_on={runs_on}, count={len(matrix['include'])}")
+          PY
+
   verify-moonbit-runtime:
+    needs: plan-ci
     # Pin the producer compiler: ubuntu-24.04 (GCC 13.3) matches emoon's
     # ubuntu-24.04 workflows. ubuntu-latest moved to GCC 15.2, whose ICU 78
     # codegen crashed DeepSeek Harness on locale-specific case conversion
     # (ustrcase_mapWithOverlap_78) even though the SDK files/link order were
     # otherwise correct.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan-ci.outputs.runs_on) }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: cute-moonbit-minimal
-            profile_toml: profiles/cute-moonbit-minimal.toml
-            mode: executable
-            ninja_targets: node
-          - name: cute-moonbit-diagnostics
-            profile_toml: profiles/cute-moonbit-diagnostics.toml
-            mode: executable
-            ninja_targets: node
-          - name: cute-moonbit-libnode
-            profile_toml: profiles/cute-moonbit-libnode.toml
-            mode: libnode-static
-            ninja_targets: libnode embedtest
-          - name: cute-emoon-dsh
-            profile_toml: profiles/cute-emoon-dsh.toml
-            mode: libnode-static
-            ninja_targets: libnode embedtest
+      matrix: ${{ fromJSON(needs.plan-ci.outputs.matrix) }}
 
     steps:
       - name: Checkout nodecute
@@ -114,13 +205,32 @@ jobs:
           test -s /tmp/nodecute-artifacts/upstream-diff.json
           test -s /tmp/nodecute-artifacts/upstream-diff.meta.json
 
+      - name: Configure ccache location and shared settings
+        shell: bash
+        run: |
+          if [ -d /mnt/nodecute-cache/ccache ] && [ -w /mnt/nodecute-cache/ccache ]; then
+            echo "CCACHE_DIR=/mnt/nodecute-cache/ccache" >> "$GITHUB_ENV"
+            echo "CCACHE_MAXSIZE=12G" >> "$GITHUB_ENV"
+            echo "Using persistent local ccache at /mnt/nodecute-cache/ccache"
+          else
+            echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+            echo "CCACHE_MAXSIZE=4G" >> "$GITHUB_ENV"
+          fi
+          echo "CCACHE_BASEDIR=/tmp/node-src" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESSLEVEL=6" >> "$GITHUB_ENV"
+
       - name: Restore ccache
+        if: needs.plan-ci.outputs.use_gcp_spot != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-moonbit-v26.15.0-gcc13-${{ matrix.name }}-${{ hashFiles('patches/v26.15.0/**') }}
+          key: ccache-moonbit-v26.15.0-gcc13-shared-${{ hashFiles('patches/v26.15.0/**') }}-${{ matrix.name }}
           restore-keys: |
+            ccache-moonbit-v26.15.0-gcc13-shared-${{ hashFiles('patches/v26.15.0/**') }}-${{ matrix.name }}
+            ccache-moonbit-v26.15.0-gcc13-shared-${{ hashFiles('patches/v26.15.0/**') }}-
             ccache-moonbit-v26.15.0-gcc13-${{ matrix.name }}-
+            ccache-moonbit-v26.15.0-gcc13-shared-
 
       - name: Clone pinned Node.js v26.15.0 and apply patch stack
         run: |
@@ -147,7 +257,6 @@ jobs:
             g++-13 --version | head -n 1
             uname -a
           } | tee "/tmp/nodecute-artifacts/toolchain-${{ matrix.name }}.txt"
-          export CCACHE_MAXSIZE=4G
           ccache -z
 
           cd /tmp/node-src
