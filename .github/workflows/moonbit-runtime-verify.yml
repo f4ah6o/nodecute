@@ -140,52 +140,10 @@ jobs:
           print(f"Resolved CI plan: profile_set={profile_set}, use_gcp_spot={use_gcp}, runs_on={runs_on}, count={len(matrix['include'])}")
           PY
 
-  # Spot VM は idle 停止するため、ジョブ投入前に起動する。
-  # 認証は Workload Identity Federation(長期キーを置かない)。
-  # vars.GCP_WIF_PROVIDER / GCP_WIF_SERVICE_ACCOUNT / GCP_PROJECT_ID が未設定なら失敗させず skip する。
-  wake-gcp-runner:
-    needs: plan-ci
-    if: needs.plan-ci.outputs.use_gcp_spot == 'true' && vars.GCP_WIF_PROVIDER != ''
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: google-github-actions/auth@v2
-        id: auth
-        with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
-          token_format: access_token
-          create_credentials_file: false
-      - name: Start runner VM if stopped
-        env:
-          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
-          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-          ZONE: ${{ vars.GCP_ZONE || 'us-central1-a' }}
-          VM_NAME: ${{ vars.GCP_VM_NAME || 'nodecute-ci-spot' }}
-        run: |
-          set -euo pipefail
-          vm="https://compute.googleapis.com/compute/v1/projects/$PROJECT_ID/zones/$ZONE/instances/$VM_NAME"
-          api() {
-            curl -fsS --max-time 20 -H "Authorization: Bearer $ACCESS_TOKEN" "$@"
-          }
-          state=$(api "$vm" | jq -er .status)
-          if [[ "$state" == TERMINATED ]]; then
-            api -X POST "$vm/start" | jq -e 'has("error") | not' >/dev/null
-          fi
-          for _ in {1..45}; do
-            state=$(api "$vm" | jq -er .status)
-            if [[ "$state" == RUNNING ]]; then exit 0; fi
-            sleep 2
-          done
-          echo "::error::Runner failed to start ($state)"
-          exit 1
-
   verify-moonbit-runtime:
-    needs: [plan-ci, wake-gcp-runner]
-    # wake が skip されても(GCP未使用/未設定)本体は動かす。plan-ci 失敗時は動かさない。
-    if: ${{ !cancelled() && needs.plan-ci.result == 'success' && (needs.wake-gcp-runner.result == 'success' || needs.wake-gcp-runner.result == 'skipped') }}
+    needs: plan-ci
+    # Only run on the manually started benchmark runner.
+    if: github.event_name == 'workflow_dispatch' && needs.plan-ci.outputs.use_gcp_spot == 'true'
     # Pin the producer compiler: ubuntu-24.04 (GCC 13.3) matches emoon's
     # ubuntu-24.04 workflows. ubuntu-latest moved to GCC 15.2, whose ICU 78
     # codegen crashed DeepSeek Harness on locale-specific case conversion
