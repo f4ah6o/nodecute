@@ -198,8 +198,13 @@ jobs:
           key: moonbit-${{ runner.os }}-v1
 
       - name: Install MoonBit
-        if: steps.cache-moon.outputs.cache-hit != 'true'
-        run: curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+        # Why not rely on cache-hit alone: a cache saved on a GitHub-hosted runner
+        # (/home/runner) restores on the self-hosted VM with a non-working moon,
+        # so check that the binary actually runs.
+        run: |
+          if ! "$HOME/.moon/bin/moon" version >/dev/null 2>&1; then
+            curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          fi
 
       - name: Add MoonBit to PATH
         run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
