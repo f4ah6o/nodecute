@@ -35,7 +35,7 @@ VM_NAME="nodecute-ci-spot"
 gcloud compute instances create "$VM_NAME" \
   --project="$PROJECT_ID" \
   --zone="$ZONE" \
-  --machine-type=c4-highcpu-16 \
+  --machine-type=n2d-highcpu-16 \
   --provisioning-model=SPOT \
   --instance-termination-action=STOP \
   --image-family=ubuntu-2404-lts-amd64 \
@@ -103,3 +103,50 @@ Set the GitHub Actions repository variable:
 - `GCP_SPOT_RUNNER_ENABLED` = `true`
 
 To fall back to GitHub-hosted `ubuntu-24.04` runners at any time, set `GCP_SPOT_RUNNER_ENABLED` to `false` (or remove it).
+
+## Automation (VM script and auto-wake)
+
+### VM lifecycle script
+
+`scripts/gcp_runner_vm.sh` wraps VM creation (with a startup script that installs the toolchain, creates `/mnt/nodecute-cache/ccache`, and sets up idle shutdown), `start`, `stop`, `status`, and `delete`:
+
+```bash
+export PROJECT_ID=<your-gcp-project-id>
+scripts/gcp_runner_vm.sh create
+```
+
+The runner registration (step 3) stays a one-time manual step. Install it as a service (`svc.sh install`) so it comes back after every VM start.
+
+### Auto-start the VM from the workflow
+
+The `wake-gcp-runner` job starts the stopped VM before the build job queues. It authenticates with Workload Identity Federation, so no long-lived key is stored. Set these repository variables:
+
+| Variable | Example |
+| --- | --- |
+| `GCP_WIF_PROVIDER` | `projects/123/locations/global/workloadIdentityPools/github/providers/nodecute` |
+| `GCP_WIF_SERVICE_ACCOUNT` | `ci-runner-starter@<project>.iam.gserviceaccount.com` |
+| `GCP_PROJECT_ID` | `<project>` |
+| `GCP_ZONE` / `GCP_VM_NAME` | optional (`us-central1-a` / `nodecute-ci-spot`) |
+
+The service account needs only `compute.instances.get` and `compute.instances.start`. Grant them with a custom role on that single instance, and restrict the WIF provider with an attribute condition on `assertion.repository == 'f4ah6o/nodecute'`.
+
+If `GCP_WIF_PROVIDER` is unset, the job is skipped and you must start the VM yourself.
+
+## Installing and authenticating `gcloud` (macOS, Apple Silicon)
+
+```bash
+brew install --cask gcloud-cli
+gcloud --version
+
+gcloud auth login
+gcloud config set project <your-gcp-project-id>
+gcloud services enable compute.googleapis.com
+```
+
+Check that billing is enabled for the project. Then create the VM with `scripts/gcp_runner_vm.sh create`.
+
+If Homebrew is not available, use the official installer from <https://cloud.google.com/sdk/docs/install> (choose the macOS ARM64 archive and run `./google-cloud-sdk/install.sh`).
+
+## Restricting who can use the Spot runner
+
+Runs go to the self-hosted runner only when the triggering user (`github.actor`) is in `GCP_RUNNER_ALLOWED_ACTORS`. Others fall back to `ubuntu-24.04`. The default is `f4ah6o,geminigithubmcp[bot]`. Override it with a comma-separated repository variable.

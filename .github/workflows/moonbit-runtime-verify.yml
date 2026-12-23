@@ -60,6 +60,8 @@ jobs:
           VAR_GCP_SPOT_ENABLED: ${{ vars.GCP_SPOT_RUNNER_ENABLED }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           THIS_REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          ALLOWED_ACTORS: ${{ vars.GCP_RUNNER_ALLOWED_ACTORS || 'f4ah6o,geminigithubmcp[bot]' }}
           PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           python3 - << 'PY'
@@ -81,7 +83,14 @@ jobs:
               want_gcp = False
           else:
               want_gcp = (var_gcp == "true")
-          use_gcp = bool(want_gcp and is_same_repo)
+          # Why not PR author only: someone else's PR could be triggered by an allowed
+          # user adding a label. The triggering actor is the one who caused this run.
+          allowed = {a.strip().lower() for a in os.environ.get("ALLOWED_ACTORS", "").split(",") if a.strip()}
+          actor = (os.environ.get("ACTOR") or "").lower()
+          actor_ok = actor in allowed
+          if want_gcp and is_same_repo and not actor_ok:
+              print(f"actor {actor!r} is not in GCP_RUNNER_ALLOWED_ACTORS: falling back to ubuntu-24.04")
+          use_gcp = bool(want_gcp and is_same_repo and actor_ok)
 
           runs_on = ["self-hosted", "linux", "x64", "gcp-spot"] if use_gcp else ["ubuntu-24.04"]
 
@@ -131,8 +140,37 @@ jobs:
           print(f"Resolved CI plan: profile_set={profile_set}, use_gcp_spot={use_gcp}, runs_on={runs_on}, count={len(matrix['include'])}")
           PY
 
-  verify-moonbit-runtime:
+  # Spot VM は idle 停止するため、ジョブ投入前に起動する。
+  # 認証は Workload Identity Federation(長期キーを置かない)。
+  # vars.GCP_WIF_PROVIDER / GCP_WIF_SERVICE_ACCOUNT / GCP_PROJECT_ID が未設定なら失敗させず skip する。
+  wake-gcp-runner:
     needs: plan-ci
+    if: needs.plan-ci.outputs.use_gcp_spot == 'true' && vars.GCP_WIF_PROVIDER != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Start runner VM if stopped
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          ZONE: ${{ vars.GCP_ZONE || 'us-central1-a' }}
+          VM_NAME: ${{ vars.GCP_VM_NAME || 'nodecute-ci-spot' }}
+        run: |
+          status=$(gcloud compute instances describe "$VM_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='value(status)')
+          if [ "$status" != "RUNNING" ]; then
+            gcloud compute instances start "$VM_NAME" --project="$PROJECT_ID" --zone="$ZONE"
+          fi
+
+  verify-moonbit-runtime:
+    needs: [plan-ci, wake-gcp-runner]
+    # wake が skip されても(GCP未使用/未設定)本体は動かす。plan-ci 失敗時は動かさない。
+    if: ${{ !cancelled() && needs.plan-ci.result == 'success' && (needs.wake-gcp-runner.result == 'success' || needs.wake-gcp-runner.result == 'skipped') }}
     # Pin the producer compiler: ubuntu-24.04 (GCC 13.3) matches emoon's
     # ubuntu-24.04 workflows. ubuntu-latest moved to GCC 15.2, whose ICU 78
     # codegen crashed DeepSeek Harness on locale-specific case conversion
