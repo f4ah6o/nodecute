@@ -18,8 +18,10 @@ if [[ -w "$root" && ! -e "$mirror" ]]; then
 fi
 if [[ -d "$mirror" ]] && git -C "$mirror" cat-file -e "$commit^{commit}"; then
   echo "Using local Node.js mirror ($tag)"
-  git clone --quiet --local --no-checkout "$mirror" "$dest"
-  git -C "$dest" -c advice.detachedHead=false checkout --quiet "$commit"
+  # A shallow clone ignores --local and repacks objects. A detached worktree
+  # shares only Git data. The runner removes the previous worktree at job end.
+  git -C "$mirror" worktree prune --expire now
+  git -C "$mirror" worktree add --quiet --detach "$dest" "$commit"
 else
   git clone --quiet --depth 1 --branch "$tag" "$url" "$dest"
 fi
