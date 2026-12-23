@@ -183,6 +183,8 @@ jobs:
       matrix: ${{ fromJSON(needs.plan-ci.outputs.matrix) }}
 
     steps:
+      # A persistent runner reuses /tmp across profiles. Keep all build outputs in
+      # runner.temp, which Actions cleans at job boundaries. Only ccache is shared.
       - name: Checkout nodecute
         uses: actions/checkout@v4
 
@@ -218,35 +220,35 @@ jobs:
       - name: Emit BuildPlan JSON and build declared MoonBit replacement modules
         run: |
           set -euo pipefail
-          mkdir -p /tmp/nodecute-artifacts/modules
+          mkdir -p ${{ runner.temp }}/nodecute-artifacts/modules
           moon build --target native cmd/cute
           CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -executable | head -n 1)
           test -n "$CUTE_BIN"
-          "$CUTE_BIN" plan-toml "$(cat ${{ matrix.profile_toml }})" > /tmp/nodecute-artifacts/build-plan.json
-          test -s /tmp/nodecute-artifacts/build-plan.json
-          "$CUTE_BIN" verify-plan "$(cat /tmp/nodecute-artifacts/build-plan.json)"
-          cat /tmp/nodecute-artifacts/build-plan.json
+          "$CUTE_BIN" plan-toml "$(cat ${{ matrix.profile_toml }})" > ${{ runner.temp }}/nodecute-artifacts/build-plan.json
+          test -s ${{ runner.temp }}/nodecute-artifacts/build-plan.json
+          "$CUTE_BIN" verify-plan "$(cat ${{ runner.temp }}/nodecute-artifacts/build-plan.json)"
+          cat ${{ runner.temp }}/nodecute-artifacts/build-plan.json
 
-          moon run scripts/build_moonbit_modules.mbtx --target native -- --plan /tmp/nodecute-artifacts/build-plan.json --verify
-          node scripts/verify_moonbit_overrides.mjs --plan /tmp/nodecute-artifacts/build-plan.json --out-dir dist/modules
-          REP_COUNT=$(python3 -c "import json; print(len(json.load(open('/tmp/nodecute-artifacts/build-plan.json')).get('moonbit_replacements', [])))")
+          moon run scripts/build_moonbit_modules.mbtx --target native -- --plan ${{ runner.temp }}/nodecute-artifacts/build-plan.json --verify
+          node scripts/verify_moonbit_overrides.mjs --plan ${{ runner.temp }}/nodecute-artifacts/build-plan.json --out-dir dist/modules
+          REP_COUNT=$(python3 -c "import json; print(len(json.load(open('${{ runner.temp }}/nodecute-artifacts/build-plan.json')).get('moonbit_replacements', [])))")
           if [ "$REP_COUNT" -gt 0 ]; then
             test -s dist/modules/js2c_overrides.txt
-            cp dist/modules/js2c_overrides.txt /tmp/nodecute-artifacts/modules/
-            for mod in $(python3 -c "import json; print(' '.join(r['module'] for r in json.load(open('/tmp/nodecute-artifacts/build-plan.json'))['moonbit_replacements']))"); do
-              cp "dist/modules/${mod}.js" /tmp/nodecute-artifacts/modules/
+            cp dist/modules/js2c_overrides.txt ${{ runner.temp }}/nodecute-artifacts/modules/
+            for mod in $(python3 -c "import json; print(' '.join(r['module'] for r in json.load(open('${{ runner.temp }}/nodecute-artifacts/build-plan.json'))['moonbit_replacements']))"); do
+              cp "dist/modules/${mod}.js" ${{ runner.temp }}/nodecute-artifacts/modules/
             done
           fi
 
       - name: Capture upstream Node.js v26.15.0 differential baseline
         run: |
-          mkdir -p /tmp/nodecute-diff-cwd
+          mkdir -p ${{ runner.temp }}/nodecute-diff-cwd
           node scripts/verify_runtime_plan.cjs \
-            --cwd /tmp/nodecute-diff-cwd \
-            --dump-diff /tmp/nodecute-artifacts/upstream-diff.json \
-            --dump-diff-meta /tmp/nodecute-artifacts/upstream-diff.meta.json
-          test -s /tmp/nodecute-artifacts/upstream-diff.json
-          test -s /tmp/nodecute-artifacts/upstream-diff.meta.json
+            --cwd ${{ runner.temp }}/nodecute-diff-cwd \
+            --dump-diff ${{ runner.temp }}/nodecute-artifacts/upstream-diff.json \
+            --dump-diff-meta ${{ runner.temp }}/nodecute-artifacts/upstream-diff.meta.json
+          test -s ${{ runner.temp }}/nodecute-artifacts/upstream-diff.json
+          test -s ${{ runner.temp }}/nodecute-artifacts/upstream-diff.meta.json
 
       - name: Configure ccache location and shared settings
         shell: bash
@@ -259,7 +261,7 @@ jobs:
             echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
             echo "CCACHE_MAXSIZE=4G" >> "$GITHUB_ENV"
           fi
-          echo "CCACHE_BASEDIR=/tmp/node-src" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=${{ runner.temp }}/node-src" >> "$GITHUB_ENV"
           echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
           echo "CCACHE_COMPRESSLEVEL=6" >> "$GITHUB_ENV"
 
@@ -278,8 +280,8 @@ jobs:
       - name: Clone pinned Node.js v26.15.0 and apply patch stack
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git /tmp/node-src
-          cd /tmp/node-src
+          git clone --depth 1 --branch v26.15.0 https://github.com/nodejs/node.git ${{ runner.temp }}/node-src
+          cd ${{ runner.temp }}/node-src
           test "$(git rev-parse HEAD)" = "d818f1a89471e73fe9d139b743784b7a9d24224c"
           for p in "$GITHUB_WORKSPACE"/patches/v26.15.0/*.patch; do
             echo "Applying $p"
@@ -299,28 +301,28 @@ jobs:
             gcc-13 --version | head -n 1
             g++-13 --version | head -n 1
             uname -a
-          } | tee "/tmp/nodecute-artifacts/toolchain-${{ matrix.name }}.txt"
+          } | tee "${{ runner.temp }}/nodecute-artifacts/toolchain-${{ matrix.name }}.txt"
           ccache -z
 
-          cd /tmp/node-src
-          sha256sum lib/diagnostics_channel.js lib/path.js lib/punycode.js lib/querystring.js lib/string_decoder.js > /tmp/lib_sha_before.txt
-          git diff lib/ > /tmp/lib_diff_before.txt
+          cd ${{ runner.temp }}/node-src
+          sha256sum lib/diagnostics_channel.js lib/path.js lib/punycode.js lib/querystring.js lib/string_decoder.js > ${{ runner.temp }}/lib_sha_before.txt
+          git diff lib/ > ${{ runner.temp }}/lib_diff_before.txt
 
           FLAGS=$(python3 - << 'PY'
           import json
-          plan = json.load(open('/tmp/nodecute-artifacts/build-plan.json'))
+          plan = json.load(open('${{ runner.temp }}/nodecute-artifacts/build-plan.json'))
           print(' '.join(plan['configure_flags']))
           PY
           )
           EXTRA_CFLAGS=$(python3 - << 'PY'
           import json
-          plan = json.load(open('/tmp/nodecute-artifacts/build-plan.json'))
+          plan = json.load(open('${{ runner.temp }}/nodecute-artifacts/build-plan.json'))
           print(' '.join(plan.get('compile_flags', [])))
           PY
           )
           OVERRIDE_ARGS=$(python3 - "$GITHUB_WORKSPACE/dist/modules/js2c_overrides.txt" << 'PY'
           import json, sys
-          plan = json.load(open('/tmp/nodecute-artifacts/build-plan.json'))
+          plan = json.load(open('${{ runner.temp }}/nodecute-artifacts/build-plan.json'))
           if plan.get('moonbit_replacements'):
               print(f'--js2c-override-file {sys.argv[1]}')
           PY
@@ -332,30 +334,30 @@ jobs:
           fi
 
           T0=$(date +%s)
-          python3 ./configure.py --ninja $OVERRIDE_ARGS $FLAGS 2>&1 | tee /tmp/nodecute-artifacts/configure.log
+          python3 ./configure.py --ninja $OVERRIDE_ARGS $FLAGS 2>&1 | tee ${{ runner.temp }}/nodecute-artifacts/configure.log
           T1=$(date +%s)
-          cp config.gypi /tmp/nodecute-artifacts/config-${{ matrix.name }}.gypi
+          cp config.gypi ${{ runner.temp }}/nodecute-artifacts/config-${{ matrix.name }}.gypi
 
           # Verify BuildPlan-declared overrides appear in Ninja graph without leaks
-          REP_COUNT=$(python3 -c "import json; print(len(json.load(open('/tmp/nodecute-artifacts/build-plan.json')).get('moonbit_replacements', [])))")
+          REP_COUNT=$(python3 -c "import json; print(len(json.load(open('${{ runner.temp }}/nodecute-artifacts/build-plan.json')).get('moonbit_replacements', [])))")
           if [ "$REP_COUNT" -gt 0 ]; then
             node "$GITHUB_WORKSPACE/scripts/verify_moonbit_overrides.mjs" \
-              --plan /tmp/nodecute-artifacts/build-plan.json \
+              --plan ${{ runner.temp }}/nodecute-artifacts/build-plan.json \
               --out-dir "$GITHUB_WORKSPACE/dist/modules" \
               --ninja out/Release/obj/node_base.ninja
           fi
 
           # Verify non-destructive guarantee: configure.py must not mutate upstream lib/*.js
-          diff -u /tmp/lib_diff_before.txt <(git diff lib/)
+          diff -u ${{ runner.temp }}/lib_diff_before.txt <(git diff lib/)
           test -z "$(git ls-files --others --exclude-standard lib/)"
-          sha256sum -c /tmp/lib_sha_before.txt
+          sha256sum -c ${{ runner.temp }}/lib_sha_before.txt
 
           JOBS=$(nproc)
           ninja -C out/Release -j "$JOBS" ${{ matrix.ninja_targets }}
           T2=$(date +%s)
 
-          ccache -s | tee /tmp/nodecute-artifacts/ccache-stats-${{ matrix.name }}.txt
-          df -h / /tmp | tee /tmp/nodecute-artifacts/disk-${{ matrix.name }}.txt
+          ccache -s | tee ${{ runner.temp }}/nodecute-artifacts/ccache-stats-${{ matrix.name }}.txt
+          df -h / "$RUNNER_TEMP" | tee ${{ runner.temp }}/nodecute-artifacts/disk-${{ matrix.name }}.txt
           python3 - "$((T1 - T0))" "$((T2 - T1))" "$JOBS" "${{ matrix.name }}" << 'PY'
           import json, sys
           cfg_s, build_s, jobs, name = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
@@ -365,30 +367,30 @@ jobs:
               "compile_and_link_sec": build_s,
               "parallel_jobs": jobs,
           }
-          with open(f"/tmp/nodecute-artifacts/build-telemetry-{name}.json", "w") as f:
+          with open(f"${{ runner.temp }}/nodecute-artifacts/build-telemetry-{name}.json", "w") as f:
               json.dump(out, f, indent=2)
           PY
 
       - name: Boot, bootstrap, BuildPlan consistency & differential verification
         run: |
           set -euo pipefail
-          cd /tmp/node-src
+          cd ${{ runner.temp }}/node-src
           test -s out/Release/gen/node_javascript.cc
           TV0=$(date +%s)
           PR_HEAD_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
 
           if [ "${{ matrix.mode }}" = "executable" ]; then
             test -x out/Release/node
-            sha256sum out/Release/node > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
+            sha256sum out/Release/node > ${{ runner.temp }}/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
             ./out/Release/node "$GITHUB_WORKSPACE/scripts/verify_runtime_plan.cjs" \
-              --cwd /tmp/nodecute-diff-cwd \
-              --plan /tmp/nodecute-artifacts/build-plan.json \
-              --binary /tmp/node-src/out/Release/node \
-              --js2c-file /tmp/node-src/out/Release/gen/node_javascript.cc \
-              --diff-against /tmp/nodecute-artifacts/upstream-diff.json \
-              --diff-meta /tmp/nodecute-artifacts/upstream-diff.meta.json \
-              --report /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json \
-              --evidence-out /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json \
+              --cwd ${{ runner.temp }}/nodecute-diff-cwd \
+              --plan ${{ runner.temp }}/nodecute-artifacts/build-plan.json \
+              --binary ${{ runner.temp }}/node-src/out/Release/node \
+              --js2c-file ${{ runner.temp }}/node-src/out/Release/gen/node_javascript.cc \
+              --diff-against ${{ runner.temp }}/nodecute-artifacts/upstream-diff.json \
+              --diff-meta ${{ runner.temp }}/nodecute-artifacts/upstream-diff.meta.json \
+              --report ${{ runner.temp }}/nodecute-artifacts/verify-report-${{ matrix.name }}.json \
+              --evidence-out ${{ runner.temp }}/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json \
               --source-sha "${{ github.sha }}" \
               --pr-head-sha "$PR_HEAD_SHA" \
               --run-id "${{ github.run_id }}" \
@@ -397,59 +399,59 @@ jobs:
             ls -lh out/Release/node
           else
             # 1. Verify exact libnode.a linked into embedtest via Ninja link inputs (never find | head -n 1)
-            ninja -C out/Release -t inputs embedtest > /tmp/nodecute-artifacts/embedtest-inputs.txt
-            ninja -C out/Release -t commands embedtest | tail -n 1 > /tmp/nodecute-artifacts/embedtest-link-cmd.txt
-            LIBNODE_REL=$(grep -E '(^|/)libnode\.a$' /tmp/nodecute-artifacts/embedtest-inputs.txt | sort -u)
+            ninja -C out/Release -t inputs embedtest > ${{ runner.temp }}/nodecute-artifacts/embedtest-inputs.txt
+            ninja -C out/Release -t commands embedtest | tail -n 1 > ${{ runner.temp }}/nodecute-artifacts/embedtest-link-cmd.txt
+            LIBNODE_REL=$(grep -E '(^|/)libnode\.a$' ${{ runner.temp }}/nodecute-artifacts/embedtest-inputs.txt | sort -u)
             test "$(echo "$LIBNODE_REL" | wc -l)" -eq 1
             LIBNODE_A="out/Release/$LIBNODE_REL"
             test -s "$LIBNODE_A"
             test -x out/Release/embedtest
-            sha256sum "$LIBNODE_A" out/Release/embedtest > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
+            sha256sum "$LIBNODE_A" out/Release/embedtest > ${{ runner.temp }}/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
             ls -lh "$LIBNODE_A" out/Release/embedtest
 
             # 2. Stage standalone static SDK (materializing GNU thin archives into self-contained .a) + sdk-manifest.json
             NODE_ABI=$(node -p 'process.versions.modules')
             CUTE_BIN=$(find "$GITHUB_WORKSPACE/_build/native/debug/build/cmd/cute" -maxdepth 1 -type f -executable | head -n 1)
-            "$CUTE_BIN" emit-exports elf napi-only > /tmp/nodecute-artifacts/nodecute-napi.dynamic-list
+            "$CUTE_BIN" emit-exports elf napi-only > ${{ runner.temp }}/nodecute-artifacts/nodecute-napi.dynamic-list
             node "$GITHUB_WORKSPACE/scripts/generate_sdk_manifest.cjs" \
-              --plan /tmp/nodecute-artifacts/build-plan.json \
-              --node-src /tmp/node-src \
-              --ninja-inputs /tmp/nodecute-artifacts/embedtest-inputs.txt \
-              --ninja-link-cmd /tmp/nodecute-artifacts/embedtest-link-cmd.txt \
-              --sdk-out /tmp/nodecute-sdk \
-              --export-list /tmp/nodecute-artifacts/nodecute-napi.dynamic-list \
+              --plan ${{ runner.temp }}/nodecute-artifacts/build-plan.json \
+              --node-src ${{ runner.temp }}/node-src \
+              --ninja-inputs ${{ runner.temp }}/nodecute-artifacts/embedtest-inputs.txt \
+              --ninja-link-cmd ${{ runner.temp }}/nodecute-artifacts/embedtest-link-cmd.txt \
+              --sdk-out ${{ runner.temp }}/nodecute-sdk \
+              --export-list ${{ runner.temp }}/nodecute-artifacts/nodecute-napi.dynamic-list \
               --abi "$NODE_ABI"
-            cp /tmp/nodecute-sdk/sdk-manifest.json /tmp/nodecute-artifacts/sdk-manifest-${{ matrix.name }}.json
+            cp ${{ runner.temp }}/nodecute-sdk/sdk-manifest.json ${{ runner.temp }}/nodecute-artifacts/sdk-manifest-${{ matrix.name }}.json
 
             # Relocate SDK to a separate directory and prove external consumer builds purely from manifest
-            rm -rf /tmp/nodecute-sdk-relocated
-            cp -a /tmp/nodecute-sdk /tmp/nodecute-sdk-relocated
-            STAGED_LIBNODE_A="/tmp/nodecute-sdk-relocated/lib/libnode.a"
+            rm -rf ${{ runner.temp }}/nodecute-sdk-relocated
+            cp -a ${{ runner.temp }}/nodecute-sdk ${{ runner.temp }}/nodecute-sdk-relocated
+            STAGED_LIBNODE_A="${{ runner.temp }}/nodecute-sdk-relocated/lib/libnode.a"
             test -s "$STAGED_LIBNODE_A"
-            sha256sum "$STAGED_LIBNODE_A" /tmp/nodecute-sdk-relocated/lib/libnode_base.a out/Release/embedtest > /tmp/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
-            ls -lh "$STAGED_LIBNODE_A" /tmp/nodecute-sdk-relocated/lib/libnode_base.a out/Release/embedtest
+            sha256sum "$STAGED_LIBNODE_A" ${{ runner.temp }}/nodecute-sdk-relocated/lib/libnode_base.a out/Release/embedtest > ${{ runner.temp }}/nodecute-artifacts/artifact-hashes-${{ matrix.name }}.txt
+            ls -lh "$STAGED_LIBNODE_A" ${{ runner.temp }}/nodecute-sdk-relocated/lib/libnode_base.a out/Release/embedtest
 
-            # 3. Link, boot, and verify an empty external C++ consumer project purely against /tmp/nodecute-sdk-relocated
+            # 3. Link, boot, and verify an empty external C++ consumer project purely against ${{ runner.temp }}/nodecute-sdk-relocated
             #    using manifest-resolved compile/link flags, archives, and export list.
-            rm -rf /tmp/nodecute-ext-consumer
-            mkdir -p /tmp/nodecute-ext-consumer
-            cat << 'CPP' > /tmp/nodecute-ext-consumer/main.cc
+            rm -rf ${{ runner.temp }}/nodecute-ext-consumer
+            mkdir -p ${{ runner.temp }}/nodecute-ext-consumer
+            cat << 'CPP' > ${{ runner.temp }}/nodecute-ext-consumer/main.cc
           #include "node.h"
           int main(int argc, char* argv[]) {
             return node::Start(argc, argv);
           }
           CPP
             node "$GITHUB_WORKSPACE/scripts/generate_sdk_manifest.cjs" \
-              --print-link-args /tmp/nodecute-sdk-relocated > /tmp/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json
+              --print-link-args ${{ runner.temp }}/nodecute-sdk-relocated > ${{ runner.temp }}/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json
             COMPILE_ARGS=$(python3 - << 'PY'
           import json
-          info = json.load(open('/tmp/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json'))
+          info = json.load(open('${{ runner.temp }}/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json'))
           print(' '.join(info['compileFlags']))
           PY
             )
             BASE_LINK_ARGS=$(python3 - << 'PY'
           import json
-          info = json.load(open('/tmp/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json'))
+          info = json.load(open('${{ runner.temp }}/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json'))
           archives = info['archives']
           syslibs = info['systemLibs']
           print(' '.join(['-Wl,--start-group'] + archives + ['-Wl,--end-group'] + syslibs))
@@ -457,52 +459,52 @@ jobs:
             )
             OPT_LINK_ARGS=$(python3 - << 'PY'
           import json
-          info = json.load(open('/tmp/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json'))
+          info = json.load(open('${{ runner.temp }}/nodecute-artifacts/sdk-link-args-${{ matrix.name }}.json'))
           print(' '.join(info['fullLinkArgs']))
           PY
             )
             g++-13 -std=c++20 -O2 -pthread $COMPILE_ARGS \
-              -c /tmp/nodecute-ext-consumer/main.cc -o /tmp/nodecute-ext-consumer/main.o
+              -c ${{ runner.temp }}/nodecute-ext-consumer/main.cc -o ${{ runner.temp }}/nodecute-ext-consumer/main.o
             # Baseline A: -rdynamic (no --gc-sections, exports every C++ symbol)
-            g++-13 -pthread -rdynamic /tmp/nodecute-ext-consumer/main.o \
-              $BASE_LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer-rdynamic
-            cp /tmp/nodecute-ext-consumer/consumer-rdynamic /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped
-            strip --strip-unneeded /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped
+            g++-13 -pthread -rdynamic ${{ runner.temp }}/nodecute-ext-consumer/main.o \
+              $BASE_LINK_ARGS -o ${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic
+            cp ${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic ${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic.stripped
+            strip --strip-unneeded ${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic.stripped
 
             # Optimized B: manifest-resolved flags (--gc-sections + --dynamic-list=<relocated-sdk>/lib/nodecute-napi.dynamic-list)
-            g++-13 -pthread /tmp/nodecute-ext-consumer/main.o \
-              $OPT_LINK_ARGS -o /tmp/nodecute-ext-consumer/consumer
-            cp /tmp/nodecute-ext-consumer/consumer /tmp/nodecute-ext-consumer/consumer.stripped
-            strip --strip-unneeded /tmp/nodecute-ext-consumer/consumer.stripped
+            g++-13 -pthread ${{ runner.temp }}/nodecute-ext-consumer/main.o \
+              $OPT_LINK_ARGS -o ${{ runner.temp }}/nodecute-ext-consumer/consumer
+            cp ${{ runner.temp }}/nodecute-ext-consumer/consumer ${{ runner.temp }}/nodecute-ext-consumer/consumer.stripped
+            strip --strip-unneeded ${{ runner.temp }}/nodecute-ext-consumer/consumer.stripped
 
             # Verify full N-API dynamic symbol set parity (zero missing symbols vs -rdynamic)
-            nm -D --defined-only /tmp/nodecute-ext-consumer/consumer-rdynamic \
+            nm -D --defined-only ${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic \
               | awk '{print $3}' | grep -E '^(napi_|node_api_|node_module_register)' | sort -u \
-              > /tmp/nodecute-artifacts/napi-syms-rdynamic.txt
-            nm -D --defined-only /tmp/nodecute-ext-consumer/consumer \
+              > ${{ runner.temp }}/nodecute-artifacts/napi-syms-rdynamic.txt
+            nm -D --defined-only ${{ runner.temp }}/nodecute-ext-consumer/consumer \
               | awk '{print $3}' | grep -E '^(napi_|node_api_|node_module_register)' | sort -u \
-              > /tmp/nodecute-artifacts/napi-syms-opt.txt
-            NAPI_BASE=$(wc -l < /tmp/nodecute-artifacts/napi-syms-rdynamic.txt)
-            NAPI_OPT=$(wc -l < /tmp/nodecute-artifacts/napi-syms-opt.txt)
-            comm -23 /tmp/nodecute-artifacts/napi-syms-rdynamic.txt /tmp/nodecute-artifacts/napi-syms-opt.txt \
-              > /tmp/nodecute-artifacts/napi-syms-missing.txt
-            NAPI_MISSING=$(wc -l < /tmp/nodecute-artifacts/napi-syms-missing.txt)
+              > ${{ runner.temp }}/nodecute-artifacts/napi-syms-opt.txt
+            NAPI_BASE=$(wc -l < ${{ runner.temp }}/nodecute-artifacts/napi-syms-rdynamic.txt)
+            NAPI_OPT=$(wc -l < ${{ runner.temp }}/nodecute-artifacts/napi-syms-opt.txt)
+            comm -23 ${{ runner.temp }}/nodecute-artifacts/napi-syms-rdynamic.txt ${{ runner.temp }}/nodecute-artifacts/napi-syms-opt.txt \
+              > ${{ runner.temp }}/nodecute-artifacts/napi-syms-missing.txt
+            NAPI_MISSING=$(wc -l < ${{ runner.temp }}/nodecute-artifacts/napi-syms-missing.txt)
             echo "N-API exported symbols: rdynamic=$NAPI_BASE vs napi-only+gc=$NAPI_OPT (missing=$NAPI_MISSING)"
             test "$NAPI_BASE" -gt 0
             if [ "$NAPI_MISSING" -ne 0 ]; then
               echo "ERROR: Missing N-API symbols in napi-only+gc binary:" >&2
-              cat /tmp/nodecute-artifacts/napi-syms-missing.txt >&2
+              cat ${{ runner.temp }}/nodecute-artifacts/napi-syms-missing.txt >&2
               exit 1
             fi
-            diff -u /tmp/nodecute-artifacts/napi-syms-rdynamic.txt /tmp/nodecute-artifacts/napi-syms-opt.txt
-            DYNSYM_BASE=$(nm -D --defined-only /tmp/nodecute-ext-consumer/consumer-rdynamic | wc -l)
-            DYNSYM_OPT=$(nm -D --defined-only /tmp/nodecute-ext-consumer/consumer | wc -l)
+            diff -u ${{ runner.temp }}/nodecute-artifacts/napi-syms-rdynamic.txt ${{ runner.temp }}/nodecute-artifacts/napi-syms-opt.txt
+            DYNSYM_BASE=$(nm -D --defined-only ${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic | wc -l)
+            DYNSYM_OPT=$(nm -D --defined-only ${{ runner.temp }}/nodecute-ext-consumer/consumer | wc -l)
             echo "A/B dynamic symbols: rdynamic=$DYNSYM_BASE vs napi-only+gc=$DYNSYM_OPT"
-            ls -lh /tmp/nodecute-ext-consumer/consumer-rdynamic /tmp/nodecute-ext-consumer/consumer \
-              /tmp/nodecute-ext-consumer/consumer-rdynamic.stripped /tmp/nodecute-ext-consumer/consumer.stripped
+            ls -lh ${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic ${{ runner.temp }}/nodecute-ext-consumer/consumer \
+              ${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic.stripped ${{ runner.temp }}/nodecute-ext-consumer/consumer.stripped
 
             # Compile and load a minimal C Node-API native addon (.node) against optimized consumer E2E
-            cat << 'C_ADDON' > /tmp/nodecute-ext-consumer/addon.c
+            cat << 'C_ADDON' > ${{ runner.temp }}/nodecute-ext-consumer/addon.c
           #include <node_api.h>
           static napi_value Add(napi_env env, napi_callback_info info) {
             size_t argc = 2;
@@ -523,21 +525,21 @@ jobs:
           }
           NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)
           C_ADDON
-            gcc-13 -shared -fPIC -O2 -I/tmp/nodecute-sdk-relocated/include \
-              /tmp/nodecute-ext-consumer/addon.c -o /tmp/nodecute-ext-consumer/addon.node
-            ADDON_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const a=require('/tmp/nodecute-ext-consumer/addon.node'); if(a.add(19,23)!==42) process.exit(2); console.log('napi_addon_ok=42');")
+            gcc-13 -shared -fPIC -O2 -I${{ runner.temp }}/nodecute-sdk-relocated/include \
+              ${{ runner.temp }}/nodecute-ext-consumer/addon.c -o ${{ runner.temp }}/nodecute-ext-consumer/addon.node
+            ADDON_OUT=$(${{ runner.temp }}/nodecute-ext-consumer/consumer -e "const a=require('${{ runner.temp }}/nodecute-ext-consumer/addon.node'); if(a.add(19,23)!==42) process.exit(2); console.log('napi_addon_ok=42');")
             echo "N-API addon E2E output: $ADDON_OUT"
             test "$ADDON_OUT" = "napi_addon_ok=42"
 
             # Verify Zstd compress/decompress roundtrip on DSH profiles where zstd is included
-            HAS_ZSTD=$(python3 -c "import json; p=json.load(open('/tmp/nodecute-artifacts/build-plan.json')); print('1' if 'zstd' in p['included_capabilities'] else '0')")
+            HAS_ZSTD=$(python3 -c "import json; p=json.load(open('${{ runner.temp }}/nodecute-artifacts/build-plan.json')); print('1' if 'zstd' in p['included_capabilities'] else '0')")
             if [ "$HAS_ZSTD" = "1" ]; then
-              ZSTD_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const z=require('node:zlib'),assert=require('node:assert/strict'); const b=Buffer.from('{\"session\":\"dsh\"}\\n'); const c=z.zstdCompressSync(b,{params:{[z.constants.ZSTD_c_checksumFlag]:1}}); assert.deepEqual(z.zstdDecompressSync(c),b); console.log('zstd_ok='+process.versions.zstd);")
+              ZSTD_OUT=$(${{ runner.temp }}/nodecute-ext-consumer/consumer -e "const z=require('node:zlib'),assert=require('node:assert/strict'); const b=Buffer.from('{\"session\":\"dsh\"}\\n'); const c=z.zstdCompressSync(b,{params:{[z.constants.ZSTD_c_checksumFlag]:1}}); assert.deepEqual(z.zstdDecompressSync(c),b); console.log('zstd_ok='+process.versions.zstd);")
               echo "Zstd E2E output: $ZSTD_OUT"
               echo "$ZSTD_OUT" | grep -q '^zstd_ok='
             fi
 
-            EXT_OUT=$(/tmp/nodecute-ext-consumer/consumer -e "const p=require('node:path'),q=require('node:querystring'),u=require('node:punycode'),s=require('node:string_decoder'); console.log(JSON.stringify({v:process.version,p:p.posix.join('/a','b'),q:q.escape('日本語'),u:u.toASCII('日本語.jp'),s:new s.StringDecoder('utf8').end(Buffer.from('ok'))}));")
+            EXT_OUT=$(${{ runner.temp }}/nodecute-ext-consumer/consumer -e "const p=require('node:path'),q=require('node:querystring'),u=require('node:punycode'),s=require('node:string_decoder'); console.log(JSON.stringify({v:process.version,p:p.posix.join('/a','b'),q:q.escape('日本語'),u:u.toASCII('日本語.jp'),s:new s.StringDecoder('utf8').end(Buffer.from('ok'))}));")
             echo "External consumer output: $EXT_OUT"
             python3 - "$EXT_OUT" "${{ matrix.name }}" "$DYNSYM_BASE" "$DYNSYM_OPT" "$NAPI_BASE" "$NAPI_OPT" "$NAPI_MISSING" << 'PY'
           import hashlib, json, os, platform, sys
@@ -550,12 +552,12 @@ jobs:
           assert data['q'] == '%E6%97%A5%E6%9C%AC%E8%AA%9E', data
           assert data['u'] == 'xn--wgv71a119e.jp', data
           assert data['s'] == 'ok', data
-          manifest_sha = hashlib.sha256(open('/tmp/nodecute-sdk-relocated/sdk-manifest.json', 'rb').read()).hexdigest()
-          bin_bytes = open('/tmp/nodecute-ext-consumer/consumer', 'rb').read()
+          manifest_sha = hashlib.sha256(open('${{ runner.temp }}/nodecute-sdk-relocated/sdk-manifest.json', 'rb').read()).hexdigest()
+          bin_bytes = open('${{ runner.temp }}/nodecute-ext-consumer/consumer', 'rb').read()
           bin_sha = hashlib.sha256(bin_bytes).hexdigest()
-          base_bytes = os.path.getsize('/tmp/nodecute-ext-consumer/consumer-rdynamic')
-          base_stripped = os.path.getsize('/tmp/nodecute-ext-consumer/consumer-rdynamic.stripped')
-          opt_stripped = os.path.getsize('/tmp/nodecute-ext-consumer/consumer.stripped')
+          base_bytes = os.path.getsize('${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic')
+          base_stripped = os.path.getsize('${{ runner.temp }}/nodecute-ext-consumer/consumer-rdynamic.stripped')
+          opt_stripped = os.path.getsize('${{ runner.temp }}/nodecute-ext-consumer/consumer.stripped')
           arch = 'arm64' if platform.machine() in ('arm64', 'aarch64') else 'x64'
           ab = {
               'profile': name,
@@ -572,7 +574,7 @@ jobs:
               'napi_symbols_missing_count': napi_missing,
               'napi_addon_e2e_ok': True,
           }
-          with open(f'/tmp/nodecute-artifacts/link-size-ab-{name}.json', 'w') as f:
+          with open(f'${{ runner.temp }}/nodecute-artifacts/link-size-ab-{name}.json', 'w') as f:
               json.dump(ab, f, indent=2)
           print('A/B link size summary:', json.dumps(ab))
           res = {
@@ -590,7 +592,7 @@ jobs:
               'node_version': data['v'],
               'link_ab': ab,
           }
-          with open(f'/tmp/nodecute-artifacts/external-consumer-result-{name}.json', 'w') as f:
+          with open(f'${{ runner.temp }}/nodecute-artifacts/external-consumer-result-{name}.json', 'w') as f:
               json.dump(res, f, indent=2)
           PY
 
@@ -601,17 +603,17 @@ jobs:
               sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
           )
           opts = {
-              "cwd": "/tmp/nodecute-diff-cwd",
-              "planPath": "/tmp/nodecute-artifacts/build-plan.json",
+              "cwd": "${{ runner.temp }}/nodecute-diff-cwd",
+              "planPath": "${{ runner.temp }}/nodecute-artifacts/build-plan.json",
               "binaryPath": libnode_a,
-              "js2cFile": "/tmp/node-src/out/Release/gen/node_javascript.cc",
-              "diffAgainst": "/tmp/nodecute-artifacts/upstream-diff.json",
-              "diffMeta": "/tmp/nodecute-artifacts/upstream-diff.meta.json",
-              "reportPath": f"/tmp/nodecute-artifacts/verify-report-{name}.json",
-              "evidenceOut": f"/tmp/nodecute-artifacts/integration-evidence-{name}.json",
-              "sdkManifest": "/tmp/nodecute-sdk-relocated/sdk-manifest.json",
-              "sdkRoot": "/tmp/nodecute-sdk-relocated",
-              "externalConsumerResult": f"/tmp/nodecute-artifacts/external-consumer-result-{name}.json",
+              "js2cFile": "${{ runner.temp }}/node-src/out/Release/gen/node_javascript.cc",
+              "diffAgainst": "${{ runner.temp }}/nodecute-artifacts/upstream-diff.json",
+              "diffMeta": "${{ runner.temp }}/nodecute-artifacts/upstream-diff.meta.json",
+              "reportPath": f"${{ runner.temp }}/nodecute-artifacts/verify-report-{name}.json",
+              "evidenceOut": f"${{ runner.temp }}/nodecute-artifacts/integration-evidence-{name}.json",
+              "sdkManifest": "${{ runner.temp }}/nodecute-sdk-relocated/sdk-manifest.json",
+              "sdkRoot": "${{ runner.temp }}/nodecute-sdk-relocated",
+              "externalConsumerResult": f"${{ runner.temp }}/nodecute-artifacts/external-consumer-result-{name}.json",
               "sourceSha": sha,
               "prHeadSha": pr_sha,
               "runId": run_id,
@@ -619,18 +621,18 @@ jobs:
               "mode": "libnode-static",
               "throwOnFail": True,
           }
-          print(f"process.chdir('/tmp/nodecute-diff-cwd'); require({json.dumps(script_path)}).runVerification({json.dumps(opts)});")
+          print(f"process.chdir('${{ runner.temp }}/nodecute-diff-cwd'); require({json.dumps(script_path)}).runVerification({json.dumps(opts)});")
           PY
             )
             ./out/Release/embedtest "$EMBED_JS"
           fi
 
           TV1=$(date +%s)
-          echo "verify_sec=$((TV1 - TV0))" >> /tmp/nodecute-artifacts/verify-timing-${{ matrix.name }}.txt
-          test -s /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json
-          test -s /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json
-          cat /tmp/nodecute-artifacts/verify-report-${{ matrix.name }}.json
-          cat /tmp/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json
+          echo "verify_sec=$((TV1 - TV0))" >> ${{ runner.temp }}/nodecute-artifacts/verify-timing-${{ matrix.name }}.txt
+          test -s ${{ runner.temp }}/nodecute-artifacts/verify-report-${{ matrix.name }}.json
+          test -s ${{ runner.temp }}/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json
+          cat ${{ runner.temp }}/nodecute-artifacts/verify-report-${{ matrix.name }}.json
+          cat ${{ runner.temp }}/nodecute-artifacts/integration-evidence-${{ matrix.name }}.json
 
       - name: Emit fallback evidence on pre-boot failure or cancellation
         if: failure() || cancelled()
@@ -638,13 +640,13 @@ jobs:
           python3 - "${{ matrix.name }}" "${{ matrix.mode }}" "${{ github.sha }}" "${{ github.event.pull_request.head.sha || github.sha }}" "${{ github.run_id }}" "${{ github.run_attempt }}" "${{ job.status }}" << 'PY'
           import hashlib, json, os, platform, sys
           name, mode, sha, pr_sha, run_id, run_attempt, job_status = sys.argv[1:8]
-          ev_path = f"/tmp/nodecute-artifacts/integration-evidence-{name}.json"
+          ev_path = f"${{ runner.temp }}/nodecute-artifacts/integration-evidence-{name}.json"
           if os.path.exists(ev_path) and os.path.getsize(ev_path) > 0:
               sys.exit(0)
-          os.makedirs("/tmp/nodecute-artifacts", exist_ok=True)
+          os.makedirs("${{ runner.temp }}/nodecute-artifacts", exist_ok=True)
           artifacts = []
           for fn in ("build-plan.json", "configure.log", f"build-telemetry-{name}.json"):
-              p = os.path.join("/tmp/nodecute-artifacts", fn)
+              p = os.path.join("${{ runner.temp }}/nodecute-artifacts", fn)
               if os.path.exists(p):
                   b = open(p, "rb").read()
                   artifacts.append({"name": fn, "sha256": hashlib.sha256(b).hexdigest(), "bytes": len(b)})
@@ -680,16 +682,16 @@ jobs:
         if: always() && matrix.name == 'cute-emoon-dsh'
         run: |
           set -euo pipefail
-          if [ -d /tmp/nodecute-sdk-relocated ]; then
+          if [ -d ${{ runner.temp }}/nodecute-sdk-relocated ]; then
             # The evidence JSON records SDK-relative artifact names (lib/libnode.a,
             # sdk-manifest.json, lib/nodecute-napi.dynamic-list, build-plan.json).
             # Expose the actual verified SDK files at those exact paths in the
             # artifact root so adoption can bind every byte (sha256 + bytes)
             # without re-building or relying on files left on the runner.
-            cmp -s /tmp/nodecute-artifacts/build-plan.json /tmp/nodecute-sdk-relocated/build-plan.json
-            cp -a /tmp/nodecute-sdk-relocated/. /tmp/nodecute-artifacts/
+            cmp -s ${{ runner.temp }}/nodecute-artifacts/build-plan.json ${{ runner.temp }}/nodecute-sdk-relocated/build-plan.json
+            cp -a ${{ runner.temp }}/nodecute-sdk-relocated/. ${{ runner.temp }}/nodecute-artifacts/
             (
-              cd /tmp/nodecute-artifacts
+              cd ${{ runner.temp }}/nodecute-artifacts
               find lib include -type f | sort | xargs sha256sum > sdk-files.sha256
             )
           fi
@@ -699,5 +701,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: moonbit-runtime-verify-${{ matrix.name }}
-          path: /tmp/nodecute-artifacts/
+          path: ${{ runner.temp }}/nodecute-artifacts/
           retention-days: 30
