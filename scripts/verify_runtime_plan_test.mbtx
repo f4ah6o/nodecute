@@ -139,7 +139,7 @@ fn main {
     // Build a synthetic valid libnode-static plan matching upstream-full capabilities + --enable-static
     "const staticPlan={...basePlan,profile:'synthetic-static',build_mode:'libnode-static',configure_flags:['--enable-static']};" +
     "w('plan_static.json',staticPlan);" +
-    "const sdkDir='" + tmp_dir + "/sdk'; fs.mkdirSync(sdkDir+'/lib',{recursive:true});" +
+    "const sdkDir='" + tmp_dir + "/sdk'; fs.mkdirSync(sdkDir+'/lib',{recursive:true}); fs.mkdirSync(sdkDir+'/include',{recursive:true}); fs.writeFileSync(sdkDir+'/include/node.h','// node.h\\n');" +
     "const fakeAr=Buffer.from('!<arch>\\nnodecute-synthetic-ar\\n','ascii');" +
     "fs.writeFileSync(sdkDir+'/lib/libnode.a',fakeAr);" +
     "fs.writeFileSync('" + tmp_dir + "/empty.a',Buffer.alloc(0));" +
