@@ -35,6 +35,7 @@ jobs:
 
       - name: Check and test (native + js)
         run: |
+          node scripts/generate_unicode_category_table.mjs --check --print-on-mismatch
           moon version --all
           moon check
           moon test --target native
