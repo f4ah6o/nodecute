@@ -221,65 +221,9 @@ fn glob_segment(text : String, pattern : String) -> Bool {
 }
 
 ///|
-/// Classify Unicode general categories for named POSIX bracket classes.
-/// Avoids parse-time `/\p{...}/u` RegExp literals so `--without-intl` builds
-/// (where V8 disables `V8_INTL_SUPPORT`) parse and bootstrap cleanly.
-/// When Intl is available, uses `new RegExp` with Unicode property escapes;
-/// when Intl is absent, falls back to a deterministic non-ASCII classifier
-/// using V8's always-compiled case folding plus fixed Unicode category ranges.
-extern "js" fn unicode_category(value : Int32) -> String =
-  #| value => {
-  #|   const ch = String.fromCodePoint(value);
-  #|   try {
-  #|     const p = String.fromCharCode(92, 112);
-  #|     if (new RegExp(p + '{Lu}', 'u').test(ch)) return 'Lu';
-  #|     if (new RegExp(p + '{Ll}', 'u').test(ch)) return 'Ll';
-  #|     if (new RegExp('[' + p + '{L}' + p + '{Nl}]', 'u').test(ch)) return 'Letter';
-  #|     if (new RegExp(p + '{Nd}', 'u').test(ch)) return 'Nd';
-  #|     if (new RegExp(p + '{Pc}', 'u').test(ch)) return 'Pc';
-  #|     if (new RegExp(p + '{P}', 'u').test(ch)) return 'P';
-  #|     if (new RegExp(p + '{Zs}', 'u').test(ch)) return 'Zs';
-  #|     if (new RegExp(p + '{Z}', 'u').test(ch)) return 'Z';
-  #|     if (new RegExp(p + '{Cc}', 'u').test(ch)) return 'Cc';
-  #|     if (new RegExp(p + '{C}', 'u').test(ch)) return 'C';
-  #|     return '';
-  #|   } catch (_) {
-  #|     if ((value >= 0x41 && value <= 0x5A) || (value >= 0x80 && ch !== ch.toLowerCase())) return 'Lu';
-  #|     if ((value >= 0x61 && value <= 0x7A) || (value >= 0x80 && ch !== ch.toUpperCase())) return 'Ll';
-  #|     if ((value >= 0x30 && value <= 0x39) || (value >= 0xFF10 && value <= 0xFF19) ||
-  #|         (value >= 0x0660 && value <= 0x0669) || (value >= 0x06F0 && value <= 0x06F9) ||
-  #|         (value >= 0x0966 && value <= 0x096F)) return 'Nd';
-  #|     if (value === 0x5F || value === 0x203F || value === 0x2040 || value === 0x2054 ||
-  #|         value === 0xFE33 || value === 0xFE34 || (value >= 0xFE4D && value <= 0xFE4F) || value === 0xFF3F) return 'Pc';
-  #|     if (value === 0x20 || value === 0xA0 || value === 0x1680 ||
-  #|         (value >= 0x2000 && value <= 0x200A) || value === 0x202F || value === 0x205F || value === 0x3000) return 'Zs';
-  #|     if (value === 0x2028 || value === 0x2029) return 'Z';
-  #|     if ((value >= 0x00 && value <= 0x1F) || (value >= 0x7F && value <= 0x9F)) return 'Cc';
-  #|     if ((value >= 0xD800 && value <= 0xF8FF) || (value >= 0x200B && value <= 0x200F) ||
-  #|         (value >= 0x202A && value <= 0x202E) || value === 0xFEFF) return 'C';
-  #|     if ((value >= 0x21 && value <= 0x23) || (value >= 0x25 && value <= 0x2A) ||
-  #|         (value >= 0x2C && value <= 0x2F) || value === 0x3A || value === 0x3B ||
-  #|         value === 0x3F || value === 0x40 || (value >= 0x5B && value <= 0x5D) ||
-  #|         value === 0x7B || value === 0x7D || value === 0xA1 || value === 0xA7 ||
-  #|         value === 0xAB || value === 0xB6 || value === 0xB7 || value === 0xBB || value === 0xBF ||
-  #|         (value >= 0x2010 && value <= 0x2027) || (value >= 0x2030 && value <= 0x205E) ||
-  #|         (value >= 0x3001 && value <= 0x3003) || (value >= 0x3008 && value <= 0x3011) ||
-  #|         (value >= 0x3014 && value <= 0x301F) || value === 0x3030 || value === 0x303D ||
-  #|         value === 0x30A0 || value === 0x30FB ||
-  #|         (value >= 0xFF01 && value <= 0xFF03) || (value >= 0xFF05 && value <= 0xFF0A) ||
-  #|         (value >= 0xFF0C && value <= 0xFF0F) || value === 0xFF1A || value === 0xFF1B ||
-  #|         value === 0xFF1F || value === 0xFF20 || (value >= 0xFF3B && value <= 0xFF3D) ||
-  #|         value === 0xFF5B || value === 0xFF5D || (value >= 0xFF5F && value <= 0xFF65)) return 'P';
-  #|     if ((value >= 0x3041 && value <= 0x3096) || (value >= 0x30A1 && value <= 0x30FA) ||
-  #|         (value >= 0x3400 && value <= 0x4DBF) || (value >= 0x4E00 && value <= 0x9FFF) ||
-  #|         (value >= 0xAC00 && value <= 0xD7A3) || (value >= 0x05D0 && value <= 0x05EA) ||
-  #|         (value >= 0x0620 && value <= 0x064A) || (value >= 0x0904 && value <= 0x0939) ||
-  #|         (value >= 0x0E01 && value <= 0x0E30) || (value >= 0x2160 && value <= 0x2188)) return 'Letter';
-  #|     return '';
-  #|   }
-  #| }
-
-///|
+/// Unicode general category lookup (`unicode_category`) is provided by the
+/// Pure MoonBit compressed range table in `unicode_category.mbt` (generated
+/// from pinned Node.js v26.15.0 / Unicode 17.0 without Intl or RegExp).
 fn class_member(name : StringView, value : Int32) -> Bool {
   let category = unicode_category(value)
   let letter = category == "Lu" || category == "Ll" || category == "Letter"

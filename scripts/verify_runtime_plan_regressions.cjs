@@ -433,11 +433,21 @@ function testSdkManifestTargetAndRelocation(tmpDir) {
     ninjaLinkCmd: ninjaCmd,
     sdkOut: sdkOrig,
     abi: String(process.versions.modules),
+    compiler: 'g++-13 (test)',
+    linker: 'GNU ld (test)',
+    ar: 'GNU ar (test)',
+    ninja: '1.11.1',
+    runner: 'ubuntu-24.04',
   });
   assert.equal(linuxManifest.os, 'linux');
   assert.equal(linuxManifest.arch, 'x64');
   assert.equal(linuxManifest.export_list_path, 'lib/nodecute-napi.dynamic-list');
   assert.equal(linuxManifest.build_plan_path, 'build-plan.json');
+  assert.ok(Array.isArray(linuxManifest.header_files) && linuxManifest.header_files.length === 2);
+  assert.equal(linuxManifest.build_provenance.header_file_count, 2);
+  assert.equal(linuxManifest.build_provenance.archive_count, 1);
+  assert.equal(linuxManifest.build_provenance.deterministic_order, true);
+  assert.match(linuxManifest.build_provenance.sdk_content_sha256, /^[0-9a-f]{64}$/);
 
   fs.cpSync(sdkOrig, sdkReloc, { recursive: true });
   fs.rmSync(sdkOrig, { recursive: true, force: true });
@@ -576,6 +586,145 @@ function testSdkManifestTargetAndRelocation(tmpDir) {
   console.log('PASS [regression]: SDK manifest target OS/arch separation, relocation, export-list body, and relative-path checks');
 }
 
+function testSdkContractIntegrity(tmpDir) {
+  const nodeSrc = path.join(tmpDir, 'fake-node-c1');
+  const outRel = path.join(nodeSrc, 'out/Release');
+  fs.mkdirSync(path.join(outRel, 'obj'), { recursive: true });
+  fs.mkdirSync(path.join(nodeSrc, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(nodeSrc, 'deps/v8/include/cppgc'), { recursive: true });
+  fs.writeFileSync(path.join(nodeSrc, 'src/node.h'), '// node.h\n');
+  fs.writeFileSync(path.join(nodeSrc, 'src/node_version.h'), '#define NODE_MAJOR_VERSION 26\n');
+  fs.writeFileSync(path.join(nodeSrc, 'deps/v8/include/v8.h'), '// v8.h\n');
+  fs.writeFileSync(path.join(nodeSrc, 'deps/v8/include/cppgc/allocation.h'), '// allocation.h\n');
+
+  const objA = path.join(outRel, 'obj/a.o');
+  const objB = path.join(outRel, 'obj/b.o');
+  fs.writeFileSync(objA, 'fake-object-a');
+  fs.writeFileSync(objB, 'fake-object-b');
+  execFileSync('ar', ['rcs', path.join(outRel, 'obj/libnode.a'), objA]);
+  execFileSync('ar', ['rcs', path.join(outRel, 'obj/libv8_base.a'), objB]);
+  const ninjaInputs = path.join(tmpDir, 'c1-ninja-inputs.txt');
+  const ninjaCmd = path.join(tmpDir, 'c1-ninja-cmd.txt');
+  fs.writeFileSync(ninjaInputs, 'obj/libnode.a\nobj/libv8_base.a\n');
+  fs.writeFileSync(ninjaCmd, 'g++ obj/libnode.a obj/libv8_base.a -lpthread -ldl -lm\n');
+
+  const dshPlanPath = path.join(tmpDir, 'plan_cute_emoon_dsh.json');
+  const diffPath = path.join(tmpDir, 'diff.json');
+  const sdkBase = path.join(tmpDir, 'sdk-c1-base');
+  const { manifest: baseManifest } = stageSdk({
+    planPath: dshPlanPath,
+    nodeSrc,
+    ninjaInputs,
+    ninjaLinkCmd: ninjaCmd,
+    sdkOut: sdkBase,
+    abi: String(process.versions.modules),
+    compiler: 'g++-13',
+    linker: 'ld 2.42',
+    ar: 'ar 2.42',
+    ninja: '1.11.1',
+    runner: 'ubuntu-24.04',
+  });
+  assert.equal(baseManifest.header_files.length, 4);
+  assert.equal(baseManifest.archives.length, 2);
+
+  function runSdkCheck(sdkDir) {
+    const rep = runVerification({
+      planPath: dshPlanPath,
+      binaryPath: path.join(sdkDir, 'lib/libnode.a'),
+      sdkManifest: path.join(sdkDir, 'sdk-manifest.json'),
+      sdkRoot: sdkDir,
+      diffAgainst: diffPath,
+      diagnosticPartial: true,
+      mode: 'libnode-static',
+      throwOnFail: false,
+    });
+    process.exitCode = 0;
+    return rep.checks.filter((c) => c.category === 'libnode_link' && c.status === 'FAIL').map((c) => c.detail);
+  }
+
+  // Positive control: relocated copy passes with 0 libnode_link failures
+  const sdkClean = path.join(tmpDir, 'sdk-c1-clean');
+  fs.cpSync(sdkBase, sdkClean, { recursive: true });
+  assert.deepEqual(runSdkCheck(sdkClean), []);
+
+  // 1. Missing header
+  const sdkMissingHdr = path.join(tmpDir, 'sdk-c1-missing-hdr');
+  fs.cpSync(sdkBase, sdkMissingHdr, { recursive: true });
+  fs.rmSync(path.join(sdkMissingHdr, 'include/cppgc/allocation.h'));
+  const missHdrFails = runSdkCheck(sdkMissingHdr);
+  assert.ok(missHdrFails.some((d) => d.includes('missing staged header on disk')), `expected missing header error, got: ${missHdrFails}`);
+
+  // 2. 1-byte modified header
+  const sdkModHdr = path.join(tmpDir, 'sdk-c1-mod-hdr');
+  fs.cpSync(sdkBase, sdkModHdr, { recursive: true });
+  const hdrPath = path.join(sdkModHdr, 'include/node.h');
+  const hdrBuf = fs.readFileSync(hdrPath);
+  hdrBuf[0] ^= 0x01;
+  fs.writeFileSync(hdrPath, hdrBuf);
+  const modHdrFails = runSdkCheck(sdkModHdr);
+  assert.ok(modHdrFails.some((d) => d.includes('staged header') && d.includes('hash/bytes mismatch')), `expected header hash mismatch, got: ${modHdrFails}`);
+
+  // 3. 1-byte modified archive (preserve !<arch>\n header, flip last byte)
+  const sdkModArc = path.join(tmpDir, 'sdk-c1-mod-arc');
+  fs.cpSync(sdkBase, sdkModArc, { recursive: true });
+  const arcPath = path.join(sdkModArc, 'lib/libv8_base.a');
+  const arcBuf = fs.readFileSync(arcPath);
+  arcBuf[arcBuf.length - 1] ^= 0x01;
+  fs.writeFileSync(arcPath, arcBuf);
+  const modArcFails = runSdkCheck(sdkModArc);
+  assert.ok(modArcFails.some((d) => d.includes('staged archive') && d.includes('hash/bytes mismatch')), `expected archive hash mismatch, got: ${modArcFails}`);
+
+  // 4. Unrecorded extra header under include/
+  const sdkExtraHdr = path.join(tmpDir, 'sdk-c1-extra-hdr');
+  fs.cpSync(sdkBase, sdkExtraHdr, { recursive: true });
+  fs.writeFileSync(path.join(sdkExtraHdr, 'include/untracked_extra.h'), '// extra\n');
+  const extraHdrFails = runSdkCheck(sdkExtraHdr);
+  assert.ok(extraHdrFails.some((d) => d.includes('unrecorded extra header file')), `expected unrecorded extra header error, got: ${extraHdrFails}`);
+
+  // 5. Duplicate paths in header_files & link_order
+  const sdkDup = path.join(tmpDir, 'sdk-c1-dup');
+  fs.cpSync(sdkBase, sdkDup, { recursive: true });
+  const dupMan = JSON.parse(fs.readFileSync(path.join(sdkDup, 'sdk-manifest.json'), 'utf8'));
+  dupMan.header_files.push({ ...dupMan.header_files[0] });
+  dupMan.link_order.push(dupMan.link_order[0]);
+  fs.writeFileSync(path.join(sdkDup, 'sdk-manifest.json'), JSON.stringify(dupMan));
+  const dupFails = runSdkCheck(sdkDup);
+  assert.ok(dupFails.some((d) => d.includes('duplicate header_files')), `expected duplicate header_files error, got: ${dupFails}`);
+  assert.ok(dupFails.some((d) => d.includes('duplicate entry') && d.includes('link_order')), `expected duplicate link_order error, got: ${dupFails}`);
+  assert.throws(() => resolveSdkLinkArgs(sdkDup), /duplicate archive relative path in link_order/);
+
+  // 6. ABI mismatch
+  const sdkAbi = path.join(tmpDir, 'sdk-c1-abi');
+  fs.cpSync(sdkBase, sdkAbi, { recursive: true });
+  const abiMan = JSON.parse(fs.readFileSync(path.join(sdkAbi, 'sdk-manifest.json'), 'utf8'));
+  abiMan.abi = '999';
+  fs.writeFileSync(path.join(sdkAbi, 'sdk-manifest.json'), JSON.stringify(abiMan));
+  const abiFails = runSdkCheck(sdkAbi);
+  assert.ok(abiFails.some((d) => d.includes('sdk-manifest abi')), `expected ABI mismatch error, got: ${abiFails}`);
+
+  // 7. Link-order mismatch (same archive set, swapped order)
+  const sdkOrder = path.join(tmpDir, 'sdk-c1-order');
+  fs.cpSync(sdkBase, sdkOrder, { recursive: true });
+  const orderMan = JSON.parse(fs.readFileSync(path.join(sdkOrder, 'sdk-manifest.json'), 'utf8'));
+  orderMan.link_order = [orderMan.link_order[1], orderMan.link_order[0]];
+  fs.writeFileSync(path.join(sdkOrder, 'sdk-manifest.json'), JSON.stringify(orderMan));
+  const orderFails = runSdkCheck(sdkOrder);
+  assert.ok(orderFails.some((d) => d.includes('link_order order mismatch')), `expected link_order order mismatch, got: ${orderFails}`);
+  assert.throws(() => resolveSdkLinkArgs(sdkOrder), /link_order does not match archives order/);
+
+  // 8. Absolute build-path leak in flags / system_libs
+  const sdkLeak = path.join(tmpDir, 'sdk-c1-leak');
+  fs.cpSync(sdkBase, sdkLeak, { recursive: true });
+  const leakMan = JSON.parse(fs.readFileSync(path.join(sdkLeak, 'sdk-manifest.json'), 'utf8'));
+  leakMan.system_libs.push('-L/tmp/leaked-build-dir');
+  fs.writeFileSync(path.join(sdkLeak, 'sdk-manifest.json'), JSON.stringify(leakMan));
+  const leakFails = runSdkCheck(sdkLeak);
+  assert.ok(leakFails.some((d) => d.includes('absolute build path leak')), `expected absolute build path leak error, got: ${leakFails}`);
+  assert.throws(() => resolveSdkLinkArgs(sdkLeak), /absolute build path leak/);
+
+  console.log('PASS [regression]: R6 C1 SDK contract integrity (missing/modified/extra header, modified archive, duplicates, ABI, link-order, path leak)');
+}
+
 function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nodecute-reg-'));
   try {
@@ -592,8 +741,9 @@ function main() {
     testEvidenceFailClosed(tmpDir);
     testValidateBuildPlanParity(cuteBin, tmpDir);
     testSdkManifestTargetAndRelocation(tmpDir);
+    testSdkContractIntegrity(tmpDir);
 
-    console.log('ALL REGRESSION CHECKS PASSED (5 suites)');
+    console.log('ALL REGRESSION CHECKS PASSED (6 suites)');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -21,6 +21,8 @@ const {
   matchesExportListContent,
   isSafeRelativePosixPath,
   isPathInsideRoot,
+  containsAbsoluteBuildPath,
+  computeSdkContentSha256,
 } = require('./verify_runtime_plan.cjs');
 
 function readArchiveMagic(filePath) {
@@ -115,6 +117,28 @@ function copyTree(srcDir, dstDir) {
   }
 }
 
+function collectHeaderFiles(sdkRoot, incDir) {
+  const results = [];
+  function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+      } else if (entry.isFile()) {
+        const rel = path.relative(sdkRoot, abs).split(path.sep).join('/');
+        const { sha256, bytes } = sha256File(abs);
+        results.push({ relative_path: rel, bytes, sha256 });
+      }
+    }
+  }
+  walk(incDir);
+  results.sort((a, b) => (a.relative_path < b.relative_path ? -1 : a.relative_path > b.relative_path ? 1 : 0));
+  return results;
+}
+
 /**
  * Resolve target OS and arch strictly from plan.target (never silently falling back
  * to host process.platform / process.arch). Optional explicit overrides must agree.
@@ -165,6 +189,28 @@ function resolveSdkLinkArgs(sdkRootInput) {
   const includeDir = path.join(sdkRoot, 'include');
   const compileFlags = Array.isArray(manifest.compile_flags) ? [...manifest.compile_flags] : [];
   const rawLinkFlags = Array.isArray(manifest.link_flags) ? [...manifest.link_flags] : [];
+  for (const flag of compileFlags) {
+    if (containsAbsoluteBuildPath(flag)) {
+      throw new Error(`absolute build path leak in sdk-manifest compile_flags: '${flag}'`);
+    }
+  }
+  for (const flag of rawLinkFlags) {
+    if (containsAbsoluteBuildPath(flag)) {
+      throw new Error(`absolute build path leak in sdk-manifest link_flags: '${flag}'`);
+    }
+  }
+
+  if (Array.isArray(manifest.headers)) {
+    for (const h of manifest.headers) {
+      if (!isSafeRelativePosixPath(h)) {
+        throw new Error(`invalid header path in sdk-manifest: '${h}'`);
+      }
+      const absHdr = path.resolve(sdkRoot, h);
+      if (!isPathInsideRoot(sdkRoot, absHdr) || !fs.existsSync(absHdr)) {
+        throw new Error(`header missing or escapes sdkRoot: ${absHdr}`);
+      }
+    }
+  }
 
   let resolvedExportList = null;
   if (manifest.export_policy === 'napi-only') {
@@ -206,17 +252,36 @@ function resolveSdkLinkArgs(sdkRootInput) {
   if (!Array.isArray(manifest.link_order) || manifest.link_order.length === 0) {
     throw new Error('sdk-manifest link_order must be non-empty');
   }
+  const seenLinkOrder = new Set();
   const archives = manifest.link_order.map((rel) => {
     if (!isSafeRelativePosixPath(rel)) {
       throw new Error(`invalid archive relative path in link_order: '${rel}'`);
     }
+    if (seenLinkOrder.has(rel)) {
+      throw new Error(`duplicate archive relative path in link_order: '${rel}'`);
+    }
+    seenLinkOrder.add(rel);
     const abs = path.resolve(sdkRoot, rel);
     if (!isPathInsideRoot(sdkRoot, abs) || !fs.existsSync(abs)) {
       throw new Error(`archive missing or escapes sdkRoot: ${abs}`);
     }
     return abs;
   });
+  if (Array.isArray(manifest.archives)) {
+    const archiveRelOrder = manifest.archives.map((a) => a && a.relative_path);
+    if (
+      archiveRelOrder.length !== manifest.link_order.length ||
+      archiveRelOrder.some((rel, idx) => rel !== manifest.link_order[idx])
+    ) {
+      throw new Error('sdk-manifest link_order does not match archives order');
+    }
+  }
   const systemLibs = Array.isArray(manifest.system_libs) ? [...manifest.system_libs] : [];
+  for (const lib of systemLibs) {
+    if (containsAbsoluteBuildPath(lib)) {
+      throw new Error(`absolute build path leak in sdk-manifest system_libs: '${lib}'`);
+    }
+  }
   const groupedArchives =
     manifest.os === 'darwin'
       ? [...archives, ...systemLibs]
@@ -253,6 +318,11 @@ function parseArgs(argv) {
     else if (k === '--export-list') opts.exportList = v;
     else if (k === '--target-os') opts.targetOs = v;
     else if (k === '--target-arch') opts.targetArch = v;
+    else if (k === '--compiler') opts.compiler = v;
+    else if (k === '--linker') opts.linker = v;
+    else if (k === '--ar') opts.ar = v;
+    else if (k === '--ninja') opts.ninja = v;
+    else if (k === '--runner') opts.runner = v;
     else if (k === '--print-link-args') opts.printLinkArgs = v;
     else throw new Error(`unknown option ${k}`);
   }
@@ -397,6 +467,7 @@ function stageSdk(opts) {
   const headers = ['include/node.h', 'include/node_version.h', 'include/v8.h', 'include/uv.h'].filter(
     (h) => fs.existsSync(path.join(opts.sdkOut, h)),
   );
+  const headerFiles = collectHeaderFiles(opts.sdkOut, sdkIncDir);
 
   // Stage linker export list using target OS (never host process.platform).
   let exportListRelPath = null;
@@ -461,16 +532,35 @@ function stageSdk(opts) {
         }
       : {}),
     headers,
+    header_files: headerFiles,
     link_order: linkOrder,
     system_libs: systemLibs,
     archives,
     archive_mapping: archiveMapping,
   };
+  const sdkContentSha256 = computeSdkContentSha256(manifest);
+  manifest.build_provenance = {
+    compiler: opts.compiler || null,
+    linker: opts.linker || null,
+    ar: opts.ar || null,
+    ninja: opts.ninja || null,
+    runner: opts.runner || null,
+    upstream_tag: plan.upstream_tag,
+    upstream_commit: plan.upstream_commit,
+    configure_flags: plan.configure_flags,
+    compile_flags: plan.compile_flags,
+    link_flags: plan.link_flags,
+    deterministic_order: true,
+    header_file_count: headerFiles.length,
+    archive_count: archives.length,
+    materialized_thin_archives: materializedThinCount,
+    sdk_content_sha256: sdkContentSha256,
+  };
 
   const manifestPath = path.join(opts.sdkOut, 'sdk-manifest.json');
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   console.log(
-    `[nodecute-sdk] staged ${archives.length} archives (${materializedThinCount} thin materialized) + ${headers.length} key headers (target=${targetPlatform.os}/${targetPlatform.arch}) -> ${manifestPath}`,
+    `[nodecute-sdk] staged ${archives.length} archives (${materializedThinCount} thin materialized) + ${headerFiles.length} headers (${headers.length} key) sdk_content_sha256=${sdkContentSha256.slice(0, 12)} (target=${targetPlatform.os}/${targetPlatform.arch}) -> ${manifestPath}`,
   );
   return { manifest, manifestPath };
 }
