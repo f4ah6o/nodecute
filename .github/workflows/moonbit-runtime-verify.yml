@@ -18,6 +18,10 @@ on:
           - "true"
           - "false"
         default: auto
+      include_macos:
+        description: "Opt-in: also run portable macos-arm64 static libnode SDK & external consumer verification (default: false)"
+        type: boolean
+        default: false
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
@@ -420,6 +424,26 @@ jobs:
               --run-attempt "${{ github.run_attempt }}" \
               --mode executable
             ls -lh out/Release/node
+
+            # Measure startup latency (median of 5 runs) and peak RSS (KB) into build-telemetry
+            python3 - "./out/Release/node" "${{ runner.temp }}/nodecute-artifacts/build-telemetry-${{ matrix.name }}.json" << 'PY'
+          import json, os, resource, statistics, subprocess, sys, time
+          bin_path, tel_path = sys.argv[1], sys.argv[2]
+          samples_ms = []
+          for _ in range(5):
+              t0 = time.perf_counter()
+              subprocess.run([bin_path, "-e", ""], check=True)
+              samples_ms.append(round((time.perf_counter() - t0) * 1000.0, 2))
+          peak_rss_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+          tel = json.load(open(tel_path)) if os.path.exists(tel_path) else {}
+          tel["binary_bytes"] = os.path.getsize(bin_path)
+          tel["startup_ms_samples"] = samples_ms
+          tel["startup_ms_median"] = round(statistics.median(samples_ms), 2)
+          tel["peak_rss_kb"] = int(peak_rss_kb)
+          with open(tel_path, "w") as f:
+              json.dump(tel, f, indent=2)
+          print("Runtime telemetry:", json.dumps({k: tel[k] for k in ("binary_bytes", "startup_ms_median", "peak_rss_kb")}))
+          PY
           else
             # 1. Verify exact libnode.a linked into embedtest via Ninja link inputs (never find | head -n 1)
             ninja -C out/Release -t inputs embedtest > ${{ runner.temp }}/nodecute-artifacts/embedtest-inputs.txt
@@ -436,6 +460,11 @@ jobs:
             NODE_ABI=$(node -p 'process.versions.modules')
             CUTE_BIN=$(find "$GITHUB_WORKSPACE/_build/native/debug/build/cmd/cute" -maxdepth 1 -type f -executable | head -n 1)
             "$CUTE_BIN" emit-exports elf napi-only > ${{ runner.temp }}/nodecute-artifacts/nodecute-napi.dynamic-list
+            COMPILER_VER=$(g++-13 --version | head -n 1)
+            LINKER_VER=$(ld --version | head -n 1)
+            AR_VER=$(ar --version | head -n 1)
+            NINJA_VER=$(ninja --version)
+            RUNNER_TAG=$( [ "${{ needs.plan-ci.outputs.use_gcp_spot }}" = "true" ] && echo "self-hosted-gcp-spot" || echo "ubuntu-24.04" )
             node "$GITHUB_WORKSPACE/scripts/generate_sdk_manifest.cjs" \
               --plan ${{ runner.temp }}/nodecute-artifacts/build-plan.json \
               --node-src ${{ runner.temp }}/node-src \
@@ -443,7 +472,12 @@ jobs:
               --ninja-link-cmd ${{ runner.temp }}/nodecute-artifacts/embedtest-link-cmd.txt \
               --sdk-out ${{ runner.temp }}/nodecute-sdk \
               --export-list ${{ runner.temp }}/nodecute-artifacts/nodecute-napi.dynamic-list \
-              --abi "$NODE_ABI"
+              --abi "$NODE_ABI" \
+              --compiler "$COMPILER_VER" \
+              --linker "$LINKER_VER" \
+              --ar "$AR_VER" \
+              --ninja "$NINJA_VER" \
+              --runner "$RUNNER_TAG"
             cp ${{ runner.temp }}/nodecute-sdk/sdk-manifest.json ${{ runner.temp }}/nodecute-artifacts/sdk-manifest-${{ matrix.name }}.json
 
             # Relocate SDK to a separate directory and prove external consumer builds purely from manifest
@@ -648,6 +682,26 @@ jobs:
           PY
             )
             ./out/Release/embedtest "$EMBED_JS"
+
+            # Measure external consumer startup latency (median of 5 runs) and peak RSS (KB)
+            python3 - "${{ runner.temp }}/nodecute-ext-consumer/consumer" "${{ runner.temp }}/nodecute-artifacts/build-telemetry-${{ matrix.name }}.json" << 'PY'
+          import json, os, resource, statistics, subprocess, sys, time
+          bin_path, tel_path = sys.argv[1], sys.argv[2]
+          samples_ms = []
+          for _ in range(5):
+              t0 = time.perf_counter()
+              subprocess.run([bin_path, "-e", ""], check=True)
+              samples_ms.append(round((time.perf_counter() - t0) * 1000.0, 2))
+          peak_rss_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+          tel = json.load(open(tel_path)) if os.path.exists(tel_path) else {}
+          tel["consumer_bytes"] = os.path.getsize(bin_path)
+          tel["startup_ms_samples"] = samples_ms
+          tel["startup_ms_median"] = round(statistics.median(samples_ms), 2)
+          tel["peak_rss_kb"] = int(peak_rss_kb)
+          with open(tel_path, "w") as f:
+              json.dump(tel, f, indent=2)
+          print("External consumer telemetry:", json.dumps({k: tel[k] for k in ("consumer_bytes", "startup_ms_median", "peak_rss_kb")}))
+          PY
           fi
 
           TV1=$(date +%s)
@@ -724,5 +778,112 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: moonbit-runtime-verify-${{ matrix.name }}
+          path: ${{ runner.temp }}/nodecute-artifacts/
+          retention-days: 30
+
+  verify-macos-arm64-sdk:
+    name: Opt-in macOS arm64 static libnode SDK verification
+    if: github.event_name == 'workflow_dispatch' && inputs.include_macos == true
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - name: Checkout nodecute
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.0"
+
+      - name: Install MoonBit & ninja
+        run: |
+          if ! "$HOME/.moon/bin/moon" version >/dev/null 2>&1; then
+            curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          fi
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          command -v ninja >/dev/null || brew install ninja
+
+      - name: Emit darwin-arm64 BuildPlan for cute-emoon-dsh
+        run: |
+          set -euo pipefail
+          mkdir -p ${{ runner.temp }}/nodecute-artifacts
+          moon build --target native cmd/cute
+          CUTE_BIN=$(find _build/native/debug/build/cmd/cute -maxdepth 1 -type f -perm +111 | head -n 1)
+          test -n "$CUTE_BIN"
+          sed 's/^target = "linux-amd64"/target = "darwin-arm64"/' profiles/cute-emoon-dsh.toml > ${{ runner.temp }}/cute-emoon-dsh-darwin.toml
+          "$CUTE_BIN" plan-toml "$(cat ${{ runner.temp }}/cute-emoon-dsh-darwin.toml)" > ${{ runner.temp }}/nodecute-artifacts/build-plan.json
+          "$CUTE_BIN" verify-plan "$(cat ${{ runner.temp }}/nodecute-artifacts/build-plan.json)"
+          "$CUTE_BIN" emit-exports macho napi-only > ${{ runner.temp }}/nodecute-artifacts/nodecute-napi.exported-symbols
+
+      - name: Capture upstream Node.js v26.15.0 differential baseline
+        run: |
+          mkdir -p ${{ runner.temp }}/nodecute-diff-cwd
+          node scripts/verify_runtime_plan.cjs \
+            --cwd ${{ runner.temp }}/nodecute-diff-cwd \
+            --dump-diff ${{ runner.temp }}/nodecute-artifacts/upstream-diff.json \
+            --dump-diff-meta ${{ runner.temp }}/nodecute-artifacts/upstream-diff.meta.json
+
+      - name: Clone pinned Node.js v26.15.0 and apply patch stack
+        run: bash scripts/checkout_runtime_node.sh
+
+      - name: Build static libnode + embedtest on macos-arm64
+        run: |
+          set -euo pipefail
+          cd ${{ runner.temp }}/node-src
+          FLAGS=$(python3 -c "import json; print(' '.join(json.load(open('${{ runner.temp }}/nodecute-artifacts/build-plan.json'))['configure_flags']))")
+          EXTRA_CFLAGS=$(python3 -c "import json; print(' '.join(json.load(open('${{ runner.temp }}/nodecute-artifacts/build-plan.json')).get('compile_flags', [])))")
+          if [ -n "$EXTRA_CFLAGS" ]; then
+            export CFLAGS="${CFLAGS:-} $EXTRA_CFLAGS"
+            export CXXFLAGS="${CXXFLAGS:-} $EXTRA_CFLAGS"
+          fi
+          python3 ./configure.py --ninja $FLAGS
+          ninja -C out/Release -j "$(sysctl -n hw.ncpu)" libnode embedtest
+
+      - name: Stage, relocate, link, boot & verify darwin-arm64 SDK
+        run: |
+          set -euo pipefail
+          cd ${{ runner.temp }}/node-src
+          ninja -C out/Release -t inputs embedtest > ${{ runner.temp }}/nodecute-artifacts/embedtest-inputs.txt
+          ninja -C out/Release -t commands embedtest | tail -n 1 > ${{ runner.temp }}/nodecute-artifacts/embedtest-link-cmd.txt
+          NODE_ABI=$(node -p 'process.versions.modules')
+          COMPILER_VER=$(clang++ --version | head -n 1)
+          NINJA_VER=$(ninja --version)
+          node "$GITHUB_WORKSPACE/scripts/generate_sdk_manifest.cjs" \
+            --plan ${{ runner.temp }}/nodecute-artifacts/build-plan.json \
+            --node-src ${{ runner.temp }}/node-src \
+            --ninja-inputs ${{ runner.temp }}/nodecute-artifacts/embedtest-inputs.txt \
+            --ninja-link-cmd ${{ runner.temp }}/nodecute-artifacts/embedtest-link-cmd.txt \
+            --sdk-out ${{ runner.temp }}/nodecute-sdk \
+            --export-list ${{ runner.temp }}/nodecute-artifacts/nodecute-napi.exported-symbols \
+            --abi "$NODE_ABI" \
+            --compiler "$COMPILER_VER" \
+            --linker "ld64" \
+            --ar "ar" \
+            --ninja "$NINJA_VER" \
+            --runner "macos-15"
+          cp ${{ runner.temp }}/nodecute-sdk/sdk-manifest.json ${{ runner.temp }}/nodecute-artifacts/sdk-manifest-macos-arm64.json
+          rm -rf ${{ runner.temp }}/nodecute-sdk-relocated
+          cp -a ${{ runner.temp }}/nodecute-sdk ${{ runner.temp }}/nodecute-sdk-relocated
+
+          rm -rf ${{ runner.temp }}/nodecute-ext-consumer
+          mkdir -p ${{ runner.temp }}/nodecute-ext-consumer
+          cat << 'CPP' > ${{ runner.temp }}/nodecute-ext-consumer/main.cc
+          #include "node.h"
+          int main(int argc, char* argv[]) {
+            return node::Start(argc, argv);
+          }
+          CPP
+          node "$GITHUB_WORKSPACE/scripts/generate_sdk_manifest.cjs" \
+            --print-link-args ${{ runner.temp }}/nodecute-sdk-relocated > ${{ runner.temp }}/nodecute-artifacts/sdk-link-args-macos-arm64.json
+          COMPILE_ARGS=$(python3 -c "import json; print(' '.join(json.load(open('${{ runner.temp }}/nodecute-artifacts/sdk-link-args-macos-arm64.json'))['compileFlags']))")
+          LINK_ARGS=$(python3 -c "import json; print(' '.join(json.load(open('${{ runner.temp }}/nodecute-artifacts/sdk-link-args-macos-arm64.json'))['fullLinkArgs']))")
+          clang++ -std=c++20 -O2 $COMPILE_ARGS -c ${{ runner.temp }}/nodecute-ext-consumer/main.cc -o ${{ runner.temp }}/nodecute-ext-consumer/main.o
+          clang++ ${{ runner.temp }}/nodecute-ext-consumer/main.o $LINK_ARGS -framework CoreFoundation -o ${{ runner.temp }}/nodecute-ext-consumer/consumer
+          ${{ runner.temp }}/nodecute-ext-consumer/consumer -e "console.log('macos_arm64_ok=' + process.version)"
+
+      - name: Upload macos-arm64 verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: moonbit-runtime-verify-macos-arm64
           path: ${{ runner.temp }}/nodecute-artifacts/
           retention-days: 30

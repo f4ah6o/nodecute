@@ -377,6 +377,82 @@ function isPathInsideRoot(rootDir, absPath) {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+function containsAbsoluteBuildPath(token) {
+  if (typeof token !== 'string' || token.length === 0) return false;
+  if (token.startsWith('/') || /^[A-Za-z]:[\\/]/.test(token)) return true;
+  if (/(?:^|[=,:])(?:\/|[A-Za-z]:[\\/])/.test(token)) return true;
+  if (/^-(?:I|L|isystem|iquote|idirafter|sysroot|rpath)\//.test(token)) return true;
+  if (/(?:^|[^A-Za-z0-9_])\/(?:home|Users|tmp|var|mnt|runner|workspace|working_dir|github|private|opt)\//.test(token)) {
+    return true;
+  }
+  return false;
+}
+
+function listFilesRecursivePosix(rootDir, subDir) {
+  const base = path.join(rootDir, subDir);
+  const out = [];
+  function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+      } else if (entry.isFile()) {
+        out.push(path.relative(rootDir, abs).split(path.sep).join('/'));
+      }
+    }
+  }
+  walk(base);
+  out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return out;
+}
+
+function computeSdkContentSha256(manifest) {
+  const headerFiles = Array.isArray(manifest.header_files)
+    ? [...manifest.header_files]
+        .map((h) => ({
+          relative_path: String(h.relative_path || ''),
+          bytes: Number(h.bytes || 0),
+          sha256: String(h.sha256 || ''),
+        }))
+        .sort((a, b) => (a.relative_path < b.relative_path ? -1 : a.relative_path > b.relative_path ? 1 : 0))
+    : [];
+  const archives = Array.isArray(manifest.archives)
+    ? manifest.archives.map((a) => ({
+        relative_path: String(a.relative_path || ''),
+        bytes: Number(a.bytes || 0),
+        sha256: String(a.sha256 || ''),
+      }))
+    : [];
+  const canonical = {
+    schemaVersion: manifest.schemaVersion,
+    profile: manifest.profile,
+    build_mode: manifest.build_mode,
+    target: manifest.target,
+    os: manifest.os,
+    arch: manifest.arch,
+    abi: String(manifest.abi || ''),
+    upstream_tag: manifest.upstream_tag,
+    upstream_commit: manifest.upstream_commit,
+    export_policy: manifest.export_policy,
+    gc_sections: Boolean(manifest.gc_sections),
+    lto: manifest.lto,
+    build_plan_sha256: manifest.build_plan_sha256 || '',
+    export_list_sha256: manifest.export_list_sha256 || '',
+    configure_flags: Array.isArray(manifest.configure_flags) ? manifest.configure_flags : [],
+    patches: Array.isArray(manifest.patches) ? manifest.patches : [],
+    compile_flags: Array.isArray(manifest.compile_flags) ? manifest.compile_flags : [],
+    link_flags: Array.isArray(manifest.link_flags) ? manifest.link_flags : [],
+    system_libs: Array.isArray(manifest.system_libs) ? manifest.system_libs : [],
+    link_order: Array.isArray(manifest.link_order) ? manifest.link_order : [],
+    header_files: headerFiles,
+    archives,
+  };
+  return sha256Hex(Buffer.from(JSON.stringify(canonical), 'utf8'));
+}
+
 function expectedExportListFilename(targetOs, exportPolicy) {
   if (exportPolicy !== 'napi-only') return '';
   return targetOs === 'darwin' ? 'nodecute-napi.exported-symbols' : 'nodecute-napi.dynamic-list';
@@ -954,6 +1030,20 @@ function validateSdkAndExternalConsumer(options, plan, record) {
     if (!arraysEqual(manifest.link_flags, plan.link_flags)) {
       sdkErrors.push('sdk-manifest link_flags mismatch');
     }
+    if (Array.isArray(manifest.compile_flags)) {
+      for (const flag of manifest.compile_flags) {
+        if (containsAbsoluteBuildPath(flag)) {
+          sdkErrors.push(`absolute build path leak in sdk-manifest compile_flags: '${flag}'`);
+        }
+      }
+    }
+    if (Array.isArray(manifest.link_flags)) {
+      for (const flag of manifest.link_flags) {
+        if (containsAbsoluteBuildPath(flag)) {
+          sdkErrors.push(`absolute build path leak in sdk-manifest link_flags: '${flag}'`);
+        }
+      }
+    }
 
     // Validate export_list_path and file body strictly relative to sdkRoot
     const expOs = targetInfo.ok ? targetInfo.os : manifest.os;
@@ -1044,6 +1134,72 @@ function validateSdkAndExternalConsumer(options, plan, record) {
           sdkErrors.push(`duplicate header entry in sdk-manifest: '${h}'`);
         } else {
           seenHeaders.add(h);
+          const absHdr = path.resolve(sdkRoot, h);
+          if (!isPathInsideRoot(sdkRoot, absHdr)) {
+            sdkErrors.push(`header path escapes sdkRoot: '${h}'`);
+          } else if (!fs.existsSync(absHdr)) {
+            sdkErrors.push(`missing key header on disk: '${h}'`);
+          }
+        }
+      }
+    }
+
+    if (Object.prototype.hasOwnProperty.call(manifest, 'header_files')) {
+      if (!Array.isArray(manifest.header_files) || manifest.header_files.length === 0) {
+        sdkErrors.push('sdk-manifest header_files must be a non-empty array');
+      } else {
+        const seenHeaderFiles = new Set();
+        let prevPath = '';
+        for (const hf of manifest.header_files) {
+          if (
+            !isPlainObject(hf) ||
+            !isSafeRelativePosixPath(hf.relative_path) ||
+            !hf.relative_path.startsWith('include/') ||
+            !isValidNonZeroHex(hf.sha256, 64) ||
+            typeof hf.bytes !== 'number' ||
+            hf.bytes < 0
+          ) {
+            sdkErrors.push(`invalid header_files entry in sdk-manifest: ${JSON.stringify(hf)}`);
+            continue;
+          }
+          if (seenHeaderFiles.has(hf.relative_path)) {
+            sdkErrors.push(`duplicate header_files relative_path in sdk-manifest: '${hf.relative_path}'`);
+            continue;
+          }
+          if (prevPath !== '' && prevPath > hf.relative_path) {
+            sdkErrors.push(`header_files not in deterministic ascending order: '${prevPath}' before '${hf.relative_path}'`);
+          }
+          prevPath = hf.relative_path;
+          seenHeaderFiles.add(hf.relative_path);
+          const absHf = path.resolve(sdkRoot, hf.relative_path);
+          if (!isPathInsideRoot(sdkRoot, absHf)) {
+            sdkErrors.push(`header_files path escapes sdkRoot: '${hf.relative_path}'`);
+            continue;
+          }
+          if (!fs.existsSync(absHf)) {
+            sdkErrors.push(`missing staged header on disk: '${hf.relative_path}'`);
+            continue;
+          }
+          const hBuf = fs.readFileSync(absHf);
+          const hSha = sha256Hex(hBuf);
+          if (hBuf.length !== hf.bytes || hSha !== hf.sha256) {
+            sdkErrors.push(
+              `staged header '${hf.relative_path}' hash/bytes mismatch: actual=${hSha} (${hBuf.length}B), manifest=${hf.sha256} (${hf.bytes}B)`,
+            );
+          }
+        }
+        const diskHeaders = listFilesRecursivePosix(sdkRoot, 'include');
+        for (const dh of diskHeaders) {
+          if (!seenHeaderFiles.has(dh)) {
+            sdkErrors.push(`unrecorded extra header file under include/: '${dh}'`);
+          }
+        }
+        if (Array.isArray(manifest.headers)) {
+          for (const kh of manifest.headers) {
+            if (!seenHeaderFiles.has(kh)) {
+              sdkErrors.push(`key header '${kh}' missing from header_files`);
+            }
+          }
         }
       }
     }
@@ -1067,6 +1223,11 @@ function validateSdkAndExternalConsumer(options, plan, record) {
       sdkErrors.push('sdk-manifest system_libs must be non-empty');
     } else {
       validateStringArray(manifest.system_libs, 'sdk-manifest.system_libs', sdkErrors);
+      for (const lib of manifest.system_libs) {
+        if (containsAbsoluteBuildPath(lib)) {
+          sdkErrors.push(`absolute build path leak in sdk-manifest system_libs: '${lib}'`);
+        }
+      }
     }
     if (!Array.isArray(manifest.archives) || manifest.archives.length === 0) {
       sdkErrors.push('sdk-manifest archives must be non-empty');
@@ -1149,6 +1310,45 @@ function validateSdkAndExternalConsumer(options, plan, record) {
         if (!linkOrderSet.has(ap)) {
           sdkErrors.push(`sdk-manifest archive '${ap}' missing from link_order`);
         }
+      }
+      if (Array.isArray(manifest.link_order)) {
+        const archiveRelOrder = manifest.archives.map((a) => a && a.relative_path);
+        if (
+          archiveRelOrder.length === manifest.link_order.length &&
+          !arraysEqual(archiveRelOrder, manifest.link_order)
+        ) {
+          sdkErrors.push('sdk-manifest link_order order mismatch with archives');
+        }
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(manifest, 'build_provenance')) {
+      const bp = manifest.build_provenance;
+      if (!isPlainObject(bp)) {
+        sdkErrors.push('sdk-manifest build_provenance must be an object');
+      } else {
+        if (bp.deterministic_order !== true) {
+          sdkErrors.push('sdk-manifest build_provenance.deterministic_order must be true');
+        }
+        if (bp.upstream_tag !== plan.upstream_tag || bp.upstream_commit !== plan.upstream_commit) {
+          sdkErrors.push('sdk-manifest build_provenance upstream pin mismatch');
+        }
+        if (Array.isArray(manifest.header_files) && bp.header_file_count !== manifest.header_files.length) {
+          sdkErrors.push(
+            `sdk-manifest build_provenance.header_file_count (${bp.header_file_count}) != header_files.length (${manifest.header_files.length})`,
+          );
+        }
+        if (Array.isArray(manifest.archives) && bp.archive_count !== manifest.archives.length) {
+          sdkErrors.push(
+            `sdk-manifest build_provenance.archive_count (${bp.archive_count}) != archives.length (${manifest.archives.length})`,
+          );
+        }
+        const expectedContentSha = computeSdkContentSha256(manifest);
+        if (!isValidNonZeroHex(bp.sdk_content_sha256, 64) || bp.sdk_content_sha256 !== expectedContentSha) {
+          sdkErrors.push(
+            `sdk-manifest build_provenance.sdk_content_sha256 mismatch: got '${bp.sdk_content_sha256}', expected '${expectedContentSha}'`,
+          );
+        }
+        meta.sdk_content_sha256 = expectedContentSha;
       }
     }
     if (binInfo && !matchedBinaryLibnode) {
@@ -1392,6 +1592,20 @@ function collectDifferentialCorpus() {
   out.pathPosix.glob_unicode_jp = modPath.posix.matchesGlob('/日本語/ファイル.js', '/日本語/*.js');
   out.pathPosix.glob_unicode_upper = modPath.posix.matchesGlob('/café/Été.txt', '/café/[[:upper:]]*.txt');
   out.pathPosix.glob_unicode_lower = modPath.posix.matchesGlob('/mañana/año.js', '/mañana/[[:lower:]]*.js');
+  out.pathPosix.glob_unicode_alpha_iter = modPath.posix.matchesGlob('々', '[[:alpha:]]');
+  out.pathPosix.glob_unicode_alpha_prolong = modPath.posix.matchesGlob('ー', '[[:alpha:]]');
+  out.pathPosix.glob_unicode_alpha_supp = modPath.posix.matchesGlob('𠮷', '[[:alpha:]]');
+  out.pathPosix.glob_unicode_digit_thai = modPath.posix.matchesGlob('๐', '[[:digit:]]');
+  out.pathPosix.glob_unicode_supp_upper = modPath.posix.matchesGlob('𝐀', '[[:upper:]]');
+  out.pathPosix.glob_unicode_supp_lower = modPath.posix.matchesGlob('𝐚', '[[:lower:]]');
+  out.pathPosix.glob_unicode_supp_digit = modPath.posix.matchesGlob('𝟎', '[[:digit:]]');
+  out.pathPosix.glob_unicode_combining_mark = modPath.posix.matchesGlob('\u0301', '[[:alpha:]]');
+  out.pathPosix.glob_unicode_punct_cjk = modPath.posix.matchesGlob('。', '[[:punct:]]');
+  out.pathPosix.glob_unicode_unassigned = modPath.posix.matchesGlob('\u0378', '[[:alnum:]]');
+  out.pathPosix.glob_unicode_emoji = modPath.posix.matchesGlob('😀', '[[:alpha:]]');
+  out.pathPosix.glob_unicode_boundary_7f = modPath.posix.matchesGlob('\u007F', '[[:cntrl:]]');
+  out.pathPosix.glob_unicode_boundary_80 = modPath.posix.matchesGlob('\u0080', '[[:cntrl:]]');
+  out.pathPosix.glob_unicode_boundary_a0 = modPath.posix.matchesGlob('\u00A0', '[[:space:]]');
 
   // 4. path.win32
   for (const p of ['C:\\temp\\\\foo\\bar\\..\\', '\\\\server\\share\\dir\\file.txt', 'C:foo\\bar', '', '\\', 'foo\\bar.tar.gz']) {
@@ -1411,6 +1625,14 @@ function collectDifferentialCorpus() {
   out.pathWin32.resolve = modPath.win32.resolve('C:\\foo\\bar', '..\\baz');
   out.pathWin32.relative = modPath.win32.relative('C:\\orandea\\test\\aaa', 'C:\\orandea\\impl\\bbb');
   out.pathWin32.glob = modPath.win32.matchesGlob('C:\\foo\\bar.js', 'c:\\foo\\*.js');
+  out.pathWin32.glob_unicode_alpha_iter = modPath.win32.matchesGlob('々', '[[:alpha:]]');
+  out.pathWin32.glob_unicode_alpha_prolong = modPath.win32.matchesGlob('ー', '[[:alpha:]]');
+  out.pathWin32.glob_unicode_alpha_supp = modPath.win32.matchesGlob('𠮷', '[[:alpha:]]');
+  out.pathWin32.glob_unicode_digit_thai = modPath.win32.matchesGlob('๐', '[[:digit:]]');
+  out.pathWin32.glob_unicode_supp_upper = modPath.win32.matchesGlob('𝐀', '[[:upper:]]');
+  out.pathWin32.glob_unicode_combining_mark = modPath.win32.matchesGlob('\u0301', '[[:alpha:]]');
+  out.pathWin32.glob_unicode_punct_cjk = modPath.win32.matchesGlob('。', '[[:punct:]]');
+  out.pathWin32.glob_unicode_unassigned = modPath.win32.matchesGlob('\u0378', '[[:alnum:]]');
 
   // 5. string_decoder (including C1.10 edge cases)
   function runStream(enc, buf, step) {
@@ -2427,6 +2649,7 @@ function emitIntegrationEvidence(options, plan, report, linkMeta, precomputedVer
       classification: verdict.classification,
       adoptionReasons: verdict.adoptionReasons,
       ...(buildPlanSha256 ? { buildPlanSha256 } : {}),
+      ...(safeLinkMeta.sdk_content_sha256 ? { sdkContentSha256: safeLinkMeta.sdk_content_sha256 } : {}),
     },
     artifacts,
     checks,
@@ -2571,6 +2794,9 @@ module.exports = {
   normalizeArch,
   isSafeRelativePosixPath,
   isPathInsideRoot,
+  containsAbsoluteBuildPath,
+  listFilesRecursivePosix,
+  computeSdkContentSha256,
   expectedExportListFilename,
   expectedExportListContent,
   matchesExportListContent,
