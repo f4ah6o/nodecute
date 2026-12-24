@@ -34,8 +34,11 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   'await',
   'export',
   'default',
+  'break',
+  'continue',
+  'debugger',
 ]);
-const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'for await', 'with']);
 
 /**
  * Lexically scan JavaScript source and return all parse-time RegExp literals
@@ -51,29 +54,73 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
   let lineStart = 0;
   let canStartRegex = true;
   let lastWord = '';
+  let prevTokenDot = false;
+  let awaitingJumpLabel = false;
   const parenStack = [];
   const templateBraceDepths = [];
   let braceDepth = 0;
 
-  const isIdentStart = ch =>
-    (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$' || ch.charCodeAt(0) >= 0x80;
-  const isIdentPart = ch => isIdentStart(ch) || (ch >= '0' && ch <= '9');
+  const isLineTerminator = ch => {
+    const code = ch.charCodeAt(0);
+    return code === 0x000A || code === 0x000D || code === 0x2028 || code === 0x2029;
+  };
+  const isWhiteSpace = ch => {
+    const code = ch.charCodeAt(0);
+    return (
+      code === 0x0009 ||
+      code === 0x000B ||
+      code === 0x000C ||
+      code === 0x0020 ||
+      code === 0x00A0 ||
+      code === 0xFEFF ||
+      code === 0x1680 ||
+      (code >= 0x2000 && code <= 0x200A) ||
+      code === 0x202F ||
+      code === 0x205F ||
+      code === 0x3000
+    );
+  };
+  const advanceNewline = () => {
+    if (src[i] === '\r' && i + 1 < len && src[i + 1] === '\n') {
+      i += 2;
+    } else {
+      i++;
+    }
+    line++;
+    lineStart = i;
+  };
+  const isIdentStart = ch => {
+    if (isWhiteSpace(ch) || isLineTerminator(ch)) return false;
+    return (
+      (ch >= 'a' && ch <= 'z') ||
+      (ch >= 'A' && ch <= 'Z') ||
+      ch === '_' ||
+      ch === '$' ||
+      ch.charCodeAt(0) >= 0x80
+    );
+  };
+  const isIdentPart = ch => {
+    if (isWhiteSpace(ch) || isLineTerminator(ch)) return false;
+    return isIdentStart(ch) || (ch >= '0' && ch <= '9');
+  };
 
   const scanTemplateChunk = () => {
     while (i < len) {
       const c = src[i];
       if (c === '\\') {
-        if (i + 1 < len && src[i + 1] === '\n') {
-          line++;
-          lineStart = i + 2;
+        if (i + 1 < len && isLineTerminator(src[i + 1])) {
+          i++;
+          advanceNewline();
+        } else {
+          i += 2;
         }
-        i += 2;
         continue;
       }
       if (c === '`') {
         i++;
         canStartRegex = false;
         lastWord = '';
+        prevTokenDot = false;
         return;
       }
       if (c === '$' && i + 1 < len && src[i + 1] === '{') {
@@ -82,11 +129,13 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
         templateBraceDepths.push(braceDepth);
         canStartRegex = true;
         lastWord = '';
+        prevTokenDot = false;
         return;
       }
-      if (c === '\n') {
-        line++;
-        lineStart = i + 1;
+      if (isLineTerminator(c)) {
+        awaitingJumpLabel = false;
+        advanceNewline();
+        continue;
       }
       i++;
     }
@@ -94,29 +143,29 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
 
   while (i < len) {
     const c = src[i];
-    if (c === '\n') {
-      line++;
-      lineStart = i + 1;
-      i++;
+    if (isLineTerminator(c)) {
+      awaitingJumpLabel = false;
+      advanceNewline();
       continue;
     }
-    if (c === ' ' || c === '\t' || c === '\r' || c === '\f' || c === '\v') {
+    if (isWhiteSpace(c)) {
       i++;
       continue;
     }
     // Single-line comment
     if (c === '/' && i + 1 < len && src[i + 1] === '/') {
       i += 2;
-      while (i < len && src[i] !== '\n') i++;
+      while (i < len && !isLineTerminator(src[i])) i++;
       continue;
     }
     // Block comment
     if (c === '/' && i + 1 < len && src[i + 1] === '*') {
       i += 2;
       while (i < len) {
-        if (src[i] === '\n') {
-          line++;
-          lineStart = i + 1;
+        if (isLineTerminator(src[i])) {
+          awaitingJumpLabel = false;
+          advanceNewline();
+          continue;
         }
         if (src[i] === '*' && i + 1 < len && src[i + 1] === '/') {
           i += 2;
@@ -133,37 +182,46 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       while (i < len) {
         const sc = src[i];
         if (sc === '\\') {
-          if (i + 1 < len && src[i + 1] === '\n') {
-            line++;
-            lineStart = i + 2;
+          if (i + 1 < len && isLineTerminator(src[i + 1])) {
+            i++;
+            advanceNewline();
+          } else {
+            i += 2;
           }
-          i += 2;
           continue;
         }
         if (sc === quote) {
           i++;
           break;
         }
-        if (sc === '\n') {
-          line++;
-          lineStart = i + 1;
-          i++;
+        if (sc === '\n' || sc === '\r') {
+          advanceNewline();
           break;
+        }
+        if (sc === '\u2028' || sc === '\u2029') {
+          advanceNewline();
+          continue;
         }
         i++;
       }
       canStartRegex = false;
       lastWord = '';
+      prevTokenDot = false;
+      awaitingJumpLabel = false;
       continue;
     }
     // Template literal
     if (c === '`') {
       i++;
+      prevTokenDot = false;
+      awaitingJumpLabel = false;
       scanTemplateChunk();
       continue;
     }
     // RegExp literal vs division operator
     if (c === '/') {
+      prevTokenDot = false;
+      awaitingJumpLabel = false;
       if (canStartRegex) {
         const regexStart = i;
         i++;
@@ -171,12 +229,16 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
         let closed = false;
         while (i < len) {
           const rc = src[i];
-          if (rc === '\n' || rc === '\r') {
+          if (isLineTerminator(rc)) {
             // Not a valid RegExp literal; rewind as division
             i = regexStart + 1;
             break;
           }
           if (rc === '\\') {
+            if (i + 1 < len && isLineTerminator(src[i + 1])) {
+              i = regexStart + 1;
+              break;
+            }
             if (i + 2 < len && (src[i + 1] === 'p' || src[i + 1] === 'P') && src[i + 2] === '{') {
               hits.push({
                 line,
@@ -221,16 +283,59 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       i++;
       while (i < len && isIdentPart(src[i])) i++;
       const word = src.slice(start, i);
-      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word);
-      lastWord = word;
+      const isMember = prevTokenDot;
+      prevTokenDot = false;
+      if (!isMember && awaitingJumpLabel) {
+        awaitingJumpLabel = false;
+        canStartRegex = true;
+        lastWord = '';
+      } else {
+        awaitingJumpLabel = !isMember && (word === 'break' || word === 'continue');
+        canStartRegex = !isMember && REGEX_PRECEDING_KEYWORDS.has(word);
+        lastWord = !isMember && lastWord === 'for' && word === 'await'
+          ? 'for await'
+          : (isMember ? '' : word);
+      }
       continue;
     }
+    awaitingJumpLabel = false;
     // Number literal
     if (c >= '0' && c <= '9') {
       i++;
       while (i < len && (isIdentPart(src[i]) || src[i] === '.')) i++;
       canStartRegex = false;
       lastWord = '';
+      prevTokenDot = false;
+      continue;
+    }
+    // Member access (`.` / `?.`), spread (`...`), and leading-dot decimals (`.5`)
+    if (c === '?' && i + 1 < len && src[i + 1] === '.' && !(i + 2 < len && src[i + 2] >= '0' && src[i + 2] <= '9')) {
+      i += 2;
+      canStartRegex = true;
+      lastWord = '';
+      prevTokenDot = true;
+      continue;
+    }
+    if (c === '.') {
+      if (i + 2 < len && src[i + 1] === '.' && src[i + 2] === '.') {
+        i += 3;
+        canStartRegex = true;
+        lastWord = '';
+        prevTokenDot = false;
+        continue;
+      }
+      if (i + 1 < len && src[i + 1] >= '0' && src[i + 1] <= '9') {
+        i += 2;
+        while (i < len && (isIdentPart(src[i]) || src[i] === '.')) i++;
+        canStartRegex = false;
+        lastWord = '';
+        prevTokenDot = false;
+        continue;
+      }
+      i++;
+      canStartRegex = true;
+      lastWord = '';
+      prevTokenDot = true;
       continue;
     }
     // Grouping / braces
@@ -238,6 +343,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       parenStack.push(CONTROL_PAREN_KEYWORDS.has(lastWord));
       canStartRegex = true;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
@@ -245,6 +351,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       const isControl = parenStack.length > 0 ? parenStack.pop() : false;
       canStartRegex = isControl;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
@@ -252,6 +359,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       braceDepth++;
       canStartRegex = true;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
@@ -260,18 +368,21 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
         templateBraceDepths.pop();
         braceDepth--;
         i++;
+        prevTokenDot = false;
         scanTemplateChunk();
         continue;
       }
       if (braceDepth > 0) braceDepth--;
       canStartRegex = true;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
     if (c === ']') {
       canStartRegex = false;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
@@ -279,11 +390,13 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       i += 2;
       canStartRegex = false;
       lastWord = '';
+      prevTokenDot = false;
       continue;
     }
     // All other punctuation/operators allow a following RegExp literal
     canStartRegex = true;
     lastWord = '';
+    prevTokenDot = false;
     i++;
   }
   return hits;
