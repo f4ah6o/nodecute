@@ -17,84 +17,55 @@ This lets you spend monthly Google Cloud credits (e.g., \$10/month included with
    - Add the `ci:full-matrix` label to a PR (or dispatch with `profile_set=full`) to run all 4 profiles (`cute-moonbit-minimal`, `cute-moonbit-diagnostics`, `cute-moonbit-libnode`, `cute-emoon-dsh`).
 
 3. **Shared `ccache` & persistent disk support**
-   - Enables `CCACHE_COMPRESS=1`, `CCACHE_COMPRESSLEVEL=6`, and `CCACHE_BASEDIR=/tmp/node-src`.
+   - Enables `CCACHE_COMPRESS=1`, `CCACHE_COMPRESSLEVEL=1`, and `CCACHE_BASEDIR=$RUNNER_TEMP/node-src`.
    - Hosted runner cache keys now include shared `restore-keys` across profiles (`ccache-moonbit-v26.15.0-gcc13-shared-<patch_hash>-`) so patch updates reuse object files across profiles.
    - On self-hosted runners with `/mnt/nodecute-cache/ccache` mounted and writable, the workflow skips `actions/cache` and uses the local persistent disk with `CCACHE_MAXSIZE=12G`.
 
 ## Minimal GCP Setup (Ubuntu 24.04, GCC 13.3)
 
-### 1. Create a Spot VM with a single low-cost disk
+### 1. Create the Spot VM
 
-Persistent disks are still billed while a VM is stopped. Using a single `pd-standard` boot disk (80GB ≈ \$3.20/month in `us-central1` at \$0.04/GB) avoids burning a \$10/month credit on idle storage (two `pd-balanced` disks totaling 110GB would cost ~\$11/month even when stopped).
+Run the lifecycle script from the repository root. It provisions a
+`c3d-standard-16` Spot VM with gVNIC, a 40 GB `pd-balanced` boot disk and
+no attached service account. Disk charges continue while the VM is stopped.
 
 ```bash
-PROJECT_ID="<your-gcp-project-id>"
-ZONE="us-central1-a"
-VM_NAME="nodecute-ci-spot"
-
-gcloud compute instances create "$VM_NAME" \
-  --project="$PROJECT_ID" \
-  --zone="$ZONE" \
-  --machine-type=n2d-highcpu-16 \
-  --provisioning-model=SPOT \
-  --instance-termination-action=STOP \
-  --image-family=ubuntu-2404-lts-amd64 \
-  --image-project=ubuntu-os-cloud \
-  --boot-disk-type=pd-standard \
-  --boot-disk-size=80GB
+export PROJECT_ID=<your-gcp-project-id>
+export ZONE=us-central1-a
+export VM_NAME=nodecute-ci-c3d
+scripts/gcp_runner_vm.sh create
+gcloud compute ssh "$VM_NAME" --project="$PROJECT_ID" --zone="$ZONE"
 ```
 
-> Cost tip: Add the idle auto-shutdown timer in Step 3b below so the VM stops automatically when no job is running (CPU/memory billing drops to \$0 while stopped). If you want \$0/month idle storage instead, delete the VM/disk after runs and store `ccache` in Cloud Storage Standard (\$0.02/GB/month).
+### 2. Check provisioning on the VM
 
-### 2. Create cache directory & install build toolchain (inside the VM)
+Wait for the startup script to finish. It installs the compiler toolchain and
+creates the local Git mirror and ccache parent directory for the dedicated
+`nodecute` account. The first job populates both caches.
 
 ```bash
-sudo mkdir -p /mnt/nodecute-cache/ccache
-sudo chown -R "$USER:$USER" /mnt/nodecute-cache
-
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends \
-  ninja-build ccache python3 g++ g++-13 gcc-13 binutils curl git
+sudo journalctl -u google-startup-scripts.service -b --no-pager
+df -h /
+sudo -u nodecute test -w /mnt/nodecute-cache/ccache
 ```
 
 ### 3. Register the GitHub Actions runner
 
-In GitHub: **Settings → Actions → Runners → New self-hosted runner** (Linux x64), and register it with the label `gcp-spot`:
+Use **Settings → Actions → Runners → New self-hosted runner** (Linux x64).
+Download and verify the runner under `/home/nodecute/actions-runner` as
+`nodecute`. Run the interactive configuration as that account and supply
+the short-lived registration token at the prompt. Use the VM name and add
+the `gcp-spot` label. From the runner directory, install the service as root:
 
 ```bash
-./config.sh \
-  --url https://github.com/f4ah6o/nodecute \
-  --token <RUNNER_REGISTRATION_TOKEN> \
-  --labels gcp-spot \
-  --name nodecute-ci-spot
+sudo ./svc.sh install nodecute
+sudo ./svc.sh start
 ```
 
-Start the runner with `./run.sh` (or install as a service with `sudo ./svc.sh install && sudo ./svc.sh start`).
-
-### 3b. Auto-shutdown when idle (optional, recommended)
-
-Stop the VM automatically after 15 minutes with no active `Runner.Worker` process so CPU/memory billing only accrues during builds:
-
-```bash
-sudo tee /usr/local/bin/nodecute-idle-shutdown.sh > /dev/null << 'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-STAMP="/run/nodecute-runner-last-active"
-IDLE_LIMIT_SEC=900
-NOW=$(date +%s)
-if pgrep -f "Runner.Worker" > /dev/null 2>&1 || [ ! -f "$STAMP" ]; then
-  echo "$NOW" > "$STAMP"
-  exit 0
-fi
-LAST=$(cat "$STAMP")
-if [ $((NOW - LAST)) -ge "$IDLE_LIMIT_SEC" ]; then
-  shutdown -h now "nodecute CI runner idle for ${IDLE_LIMIT_SEC}s"
-fi
-EOF
-sudo chmod +x /usr/local/bin/nodecute-idle-shutdown.sh
-
-echo '* * * * * root /usr/local/bin/nodecute-idle-shutdown.sh' | sudo tee /etc/cron.d/nodecute-idle-shutdown > /dev/null
-```
+The startup script installs a cron check every minute. It refreshes the
+activity timestamp while `Runner.Worker` is running and shuts the VM down
+after five minutes since the last observed activity. Allow for polling
+and OS shutdown time. SSH sessions do not keep the VM running.
 
 ### 4. Enable in repository settings
 
@@ -126,7 +97,7 @@ The `wake-gcp-runner` job starts the stopped VM before the build job queues. It 
 | `GCP_WIF_PROVIDER` | `projects/123/locations/global/workloadIdentityPools/github/providers/nodecute` |
 | `GCP_WIF_SERVICE_ACCOUNT` | `ci-runner-starter@<project>.iam.gserviceaccount.com` |
 | `GCP_PROJECT_ID` | `<project>` |
-| `GCP_ZONE` / `GCP_VM_NAME` | optional (`us-central1-a` / `nodecute-ci-spot`) |
+| `GCP_ZONE` / `GCP_VM_NAME` | set to `us-central1-a` / `nodecute-ci-c3d` (also used by the lifecycle script as defaults) |
 
 The service account needs only `compute.instances.get` and `compute.instances.start`. Grant them with a custom role on that single instance, and restrict the WIF provider with an attribute condition on `assertion.repository == 'f4ah6o/nodecute'`.
 

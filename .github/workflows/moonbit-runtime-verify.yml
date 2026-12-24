@@ -163,7 +163,7 @@ jobs:
           ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           ZONE: ${{ vars.GCP_ZONE || 'us-central1-a' }}
-          VM_NAME: ${{ vars.GCP_VM_NAME || 'nodecute-ci-spot' }}
+          VM_NAME: ${{ vars.GCP_VM_NAME || 'nodecute-ci-c3d' }}
         run: |
           set -euo pipefail
           vm="https://compute.googleapis.com/compute/v1/projects/$PROJECT_ID/zones/$ZONE/instances/$VM_NAME"
