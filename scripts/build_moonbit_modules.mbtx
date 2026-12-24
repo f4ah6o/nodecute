@@ -970,13 +970,97 @@ fn differential_verify_script() -> String {
     #|
     #|// 0. Bootstrap-isolation & --without-intl syntax safety check:
     #|// load every generated module in a clean VM context without Web globals
-    #|// and reject any parse-time \p{...} / \P{...} Unicode property escape that
+    #|// and reject any parse-time /\p{...}/ or /\P{...}/ RegExp literal that
     #|// would fail V8 compilation when V8_INTL_SUPPORT is disabled.
-    #|const forbiddenPropEsc = new RegExp(String.fromCharCode(92) + '[pP]' + String.fromCharCode(123));
+    #|function findForbiddenPropEscRegexLiterals(src) {
+    #|  const hits = [];
+    #|  const len = src.length;
+    #|  const regexKw = new Set(['return', 'case', 'throw', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'do', 'else', 'of', 'yield', 'await', 'export', 'default']);
+    #|  const ctrlKw = new Set(['if', 'while', 'for', 'with']);
+    #|  const isIdStart = ch => (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$' || ch.charCodeAt(0) >= 0x80;
+    #|  const isIdPart = ch => isIdStart(ch) || (ch >= '0' && ch <= '9');
+    #|  let i = 0, canStartRegex = true, lastWord = '', braceDepth = 0;
+    #|  const parenStack = [], tmplDepths = [];
+    #|  const scanTmpl = () => {
+    #|    while (i < len) {
+    #|      const c = src[i];
+    #|      if (c === '\\') { i += 2; continue; }
+    #|      if (c === '`') { i++; canStartRegex = false; lastWord = ''; return; }
+    #|      if (c === '$' && i + 1 < len && src[i + 1] === '{') {
+    #|        i += 2; braceDepth++; tmplDepths.push(braceDepth); canStartRegex = true; lastWord = ''; return;
+    #|      }
+    #|      i++;
+    #|    }
+    #|  };
+    #|  while (i < len) {
+    #|    const c = src[i];
+    #|    if (c === ' ' || c === '\t' || c === '\r' || c === '\n' || c === '\f' || c === '\v') { i++; continue; }
+    #|    if (c === '/' && i + 1 < len && src[i + 1] === '/') { i += 2; while (i < len && src[i] !== '\n') i++; continue; }
+    #|    if (c === '/' && i + 1 < len && src[i + 1] === '*') {
+    #|      i += 2; while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++; i += 2; continue;
+    #|    }
+    #|    if (c === '\'' || c === '"') {
+    #|      const q = c; i++;
+    #|      while (i < len) {
+    #|        if (src[i] === '\\') { i += 2; continue; }
+    #|        if (src[i] === q || src[i] === '\n') { i++; break; }
+    #|        i++;
+    #|      }
+    #|      canStartRegex = false; lastWord = ''; continue;
+    #|    }
+    #|    if (c === '`') { i++; scanTmpl(); continue; }
+    #|    if (c === '/') {
+    #|      if (canStartRegex) {
+    #|        const start = i; i++;
+    #|        let inClass = false, closed = false;
+    #|        while (i < len) {
+    #|          const rc = src[i];
+    #|          if (rc === '\n' || rc === '\r') { i = start + 1; break; }
+    #|          if (rc === '\\') {
+    #|            if (i + 2 < len && (src[i + 1] === 'p' || src[i + 1] === 'P') && src[i + 2] === '{') {
+    #|              hits.push(src.slice(i, i + 3));
+    #|            }
+    #|            i += 2; continue;
+    #|          }
+    #|          if (rc === '[' && !inClass) { inClass = true; i++; continue; }
+    #|          if (rc === ']' && inClass) { inClass = false; i++; continue; }
+    #|          if (rc === '/' && !inClass) { i++; while (i < len && isIdPart(src[i])) i++; closed = true; break; }
+    #|          i++;
+    #|        }
+    #|        canStartRegex = !closed; lastWord = ''; continue;
+    #|      }
+    #|      i += (i + 1 < len && src[i + 1] === '=') ? 2 : 1;
+    #|      canStartRegex = true; lastWord = ''; continue;
+    #|    }
+    #|    if (isIdStart(c)) {
+    #|      const s = i; i++; while (i < len && isIdPart(src[i])) i++;
+    #|      const w = src.slice(s, i); canStartRegex = regexKw.has(w); lastWord = w; continue;
+    #|    }
+    #|    if (c >= '0' && c <= '9') {
+    #|      i++; while (i < len && (isIdPart(src[i]) || src[i] === '.')) i++;
+    #|      canStartRegex = false; lastWord = ''; continue;
+    #|    }
+    #|    if (c === '(') { parenStack.push(ctrlKw.has(lastWord)); canStartRegex = true; lastWord = ''; i++; continue; }
+    #|    if (c === ')') { canStartRegex = parenStack.length ? parenStack.pop() : false; lastWord = ''; i++; continue; }
+    #|    if (c === '{') { braceDepth++; canStartRegex = true; lastWord = ''; i++; continue; }
+    #|    if (c === '}') {
+    #|      if (tmplDepths.length && tmplDepths[tmplDepths.length - 1] === braceDepth) {
+    #|        tmplDepths.pop(); braceDepth--; i++; scanTmpl(); continue;
+    #|      }
+    #|      if (braceDepth > 0) braceDepth--;
+    #|      canStartRegex = true; lastWord = ''; i++; continue;
+    #|    }
+    #|    if (c === ']') { canStartRegex = false; lastWord = ''; i++; continue; }
+    #|    if ((c === '+' || c === '-') && i + 1 < len && src[i + 1] === c) { i += 2; canStartRegex = false; lastWord = ''; continue; }
+    #|    canStartRegex = true; lastWord = ''; i++;
+    #|  }
+    #|  return hits;
+    #|}
     #|for (const id of SELECTED) {
     #|  const src = fs.readFileSync(path.join(__dirname, id + '.js'), 'utf8');
     #|  assert.ok(src.includes('nodecute:moonbit-module:' + id), 'missing provenance marker for ' + id);
-    #|  assert.equal(forbiddenPropEsc.test(src), false, 'forbidden Unicode property escape literal found in ' + id + '.js');
+    #|  const propEscHits = findForbiddenPropEscRegexLiterals(src);
+    #|  assert.equal(propEscHits.length, 0, 'forbidden Unicode property escape regex literal found in ' + id + '.js: ' + propEscHits.join(', '));
     #|  const mod = { exports: {} };
     #|  const sandbox = {
     #|    module: mod,
@@ -987,6 +1071,7 @@ fn differential_verify_script() -> String {
     #|    Buffer: undefined,
     #|    URL: undefined,
     #|    process: undefined,
+    #|    Intl: undefined,
     #|  };
     #|  vm.runInNewContext(src, sandbox, { filename: id + '.js' });
     #|  assert.ok(mod.exports && typeof mod.exports === 'object', 'bootstrap load returned invalid exports for ' + id);
@@ -1087,6 +1172,38 @@ fn differential_verify_script() -> String {
     #|assert.equal(mbtPath.posix.matchesGlob('/日本語/ファイル.js', '/日本語/*.js'), nodePath.posix.matchesGlob('/日本語/ファイル.js', '/日本語/*.js'));
     #|assert.equal(mbtPath.posix.matchesGlob('/café/Été.txt', '/café/[[:upper:]]*.txt'), nodePath.posix.matchesGlob('/café/Été.txt', '/café/[[:upper:]]*.txt'));
     #|assert.equal(mbtPath.posix.matchesGlob('/mañana/año.js', '/mañana/[[:lower:]]*.js'), nodePath.posix.matchesGlob('/mañana/año.js', '/mañana/[[:lower:]]*.js'));
+    #|// C0.1/C0.2: Comprehensive Unicode matchesGlob parity (posix & win32) + simulated --without-intl sandbox
+    #|const unicodeGlobPairs = [
+    #|  ['々', '[[:alpha:]]'], ['ー', '[[:alpha:]]'], ['𠮷', '[[:alpha:]]'], ['๐', '[[:digit:]]'],
+    #|  ['๐', '[[:alpha:]]'], ['๐', '[[:alnum:]]'], ['𠮷', '[[:word:]]'], ['Ⅰ', '[[:alpha:]]'],
+    #|  ['𝐀', '[[:upper:]]'], ['𝐚', '[[:lower:]]'], ['𝟎', '[[:digit:]]'], ['😀', '[[:alpha:]]'],
+    #|  ['😀', '[[:graph:]]'], ['\u0301', '[[:alpha:]]'], ['\u0301', '[[:graph:]]'],
+    #|  ['。', '[[:punct:]]'], ['﹏', '[[:word:]]'], ['\u0378', '[[:print:]]'], ['\u0378', '[[:graph:]]'],
+    #|  ['\u0000', '[[:cntrl:]]'], ['\u007F', '[[:ascii:]]'], ['\u0080', '[[:ascii:]]'], ['\u00A0', '[[:blank:]]'],
+    #|  ['\u{10FFFF}', '[[:print:]]'], ['\u{10FFFF}', '[[:graph:]]'],
+    #|];
+    #|for (const [ch, cls] of unicodeGlobPairs) {
+    #|  assert.equal(mbtPath.posix.matchesGlob('/u/' + ch, '/u/' + cls), nodePath.posix.matchesGlob('/u/' + ch, '/u/' + cls), 'posix ' + ch + ' ' + cls);
+    #|  assert.equal(mbtPath.win32.matchesGlob('C:\\u\\' + ch, 'C:\\u\\' + cls), nodePath.win32.matchesGlob('C:\\u\\' + ch, 'C:\\u\\' + cls), 'win32 ' + ch + ' ' + cls);
+    #|}
+    #|// Prove path.js does not call RegExp with \p{/\P{ or touch Intl even under simulated --without-intl
+    #|{
+    #|  const pathSrc = fs.readFileSync(path.join(__dirname, 'path.js'), 'utf8');
+    #|  const noIntlMod = { exports: {} };
+    #|  const OrigRegExp = RegExp;
+    #|  function NoIntlRegExp(pattern, flags) {
+    #|    if (typeof pattern === 'string' && (pattern.includes('\\p{') || pattern.includes('\\P{'))) {
+    #|      throw new SyntaxError('Invalid escape (simulated --without-intl)');
+    #|    }
+    #|    return new OrigRegExp(pattern, flags);
+    #|  }
+    #|  NoIntlRegExp.prototype = OrigRegExp.prototype;
+    #|  vm.runInNewContext(pathSrc, { module: noIntlMod, exports: noIntlMod.exports, Intl: undefined, RegExp: NoIntlRegExp }, { filename: 'path.no_intl_sim.js' });
+    #|  for (const [ch, cls] of unicodeGlobPairs) {
+    #|    assert.equal(noIntlMod.exports.posix.matchesGlob('/u/' + ch, '/u/' + cls), nodePath.posix.matchesGlob('/u/' + ch, '/u/' + cls));
+    #|    assert.equal(noIntlMod.exports.win32.matchesGlob('C:\\u\\' + ch, 'C:\\u\\' + cls), nodePath.win32.matchesGlob('C:\\u\\' + ch, 'C:\\u\\' + cls));
+    #|  }
+    #|}
     #|
     #|// 4. Differential path.win32 (real win32 implementation, not posix alias)
     #|assert.notEqual(mbtPath.win32, mbtPath.posix);

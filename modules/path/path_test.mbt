@@ -41,3 +41,59 @@ test "path win32 operations handle drives, UNC, mixed slashes, and glob" {
   assert_eq(@path.export_namespaced("\\\\server\\share\\a", "\\\\server\\share\\a"), "\\\\?\\UNC\\server\\share\\a")
   assert_true(@path.export_matches_glob("C:\\foo\\bar.js", "c:\\foo\\*.js", true))
 }
+
+///|
+test "path matchesGlob Unicode POSIX classes (Intl-free, posix & win32)" {
+  for win in [false, true] {
+    let prefix = if win { "C:\\dir\\" } else { "/dir/" }
+    // C0.1 regression cases: modifier letters, CJK supplementary ideograph, Thai digit
+    assert_true(@path.export_matches_glob(prefix + "々", prefix + "[[:alpha:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "ー", prefix + "[[:alpha:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "𠮷", prefix + "[[:alpha:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "๐", prefix + "[[:digit:]]", win))
+    assert_false(@path.export_matches_glob(prefix + "๐", prefix + "[[:alpha:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "๐", prefix + "[[:alnum:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "𠮷", prefix + "[[:word:]]", win))
+    // ASCII boundaries
+    assert_true(@path.export_matches_glob(prefix + "A", prefix + "[[:upper:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "z", prefix + "[[:lower:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "9", prefix + "[[:digit:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "_", prefix + "[[:punct:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "_", prefix + "[[:word:]]", win))
+    assert_true(@path.export_matches_glob(prefix + " ", prefix + "[[:blank:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "\t", prefix + "[[:blank:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "\u0000", prefix + "[[:cntrl:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "\u007F", prefix + "[[:cntrl:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "\u007F", prefix + "[[:ascii:]]", win))
+    assert_false(@path.export_matches_glob(prefix + "\u0080", prefix + "[[:ascii:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "\u0080", prefix + "[[:cntrl:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "\u00A0", prefix + "[[:blank:]]", win))
+    // BMP letters, Letter_Number (Nl), non-ASCII digits, punctuation
+    assert_true(@path.export_matches_glob(prefix + "Ω", prefix + "[[:upper:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "ω", prefix + "[[:lower:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "Ⅰ", prefix + "[[:alpha:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "０", prefix + "[[:digit:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "٠", prefix + "[[:digit:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "०", prefix + "[[:digit:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "。", prefix + "[[:punct:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "﹏", prefix + "[[:word:]]", win))
+    // Supplementary plane: mathematical letters, digits, emoji (So)
+    assert_true(@path.export_matches_glob(prefix + "𝐀", prefix + "[[:upper:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "𝐚", prefix + "[[:lower:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "𝟎", prefix + "[[:digit:]]", win))
+    assert_false(@path.export_matches_glob(prefix + "😀", prefix + "[[:alpha:]]", win))
+    assert_false(@path.export_matches_glob(prefix + "😀", prefix + "[[:digit:]]", win))
+    assert_false(@path.export_matches_glob(prefix + "😀", prefix + "[[:punct:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "😀", prefix + "[[:graph:]]", win))
+    // Combining mark (Mn: U+0301) is not alpha/digit/punct/space, is graph
+    assert_false(@path.export_matches_glob(prefix + "\u0301", prefix + "[[:alpha:]]", win))
+    assert_false(@path.export_matches_glob(prefix + "\u0301", prefix + "[[:punct:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "\u0301", prefix + "[[:graph:]]", win))
+    // Unassigned code points (Cn -> category C): not alpha/graph, matches Node [:print:]
+    assert_false(@path.export_matches_glob(prefix + "\u0378", prefix + "[[:alpha:]]", win))
+    assert_false(@path.export_matches_glob(prefix + "\u0378", prefix + "[[:graph:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "\u0378", prefix + "[[:print:]]", win))
+    assert_false(@path.export_matches_glob(prefix + "\u{10FFFF}", prefix + "[[:graph:]]", win))
+    assert_true(@path.export_matches_glob(prefix + "\u{10FFFF}", prefix + "[[:print:]]", win))
+  }
+}

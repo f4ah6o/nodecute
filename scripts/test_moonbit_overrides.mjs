@@ -18,7 +18,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { verifyMoonbitOverrides } from './verify_moonbit_overrides.mjs';
+import {
+  findForbiddenUnicodePropertyEscapeRegexLiterals,
+  verifyMoonbitOverrides,
+} from './verify_moonbit_overrides.mjs';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = resolve(import.meta.dirname, '..');
@@ -165,6 +168,50 @@ try {
   cpSync(d4, noMarkerDir, { recursive: true });
   writeFileSync(join(noMarkerDir, 'path.js'), 'module.exports = {};\n');
   assert.equal(verifyMoonbitOverrides({ plan: plan4, outDir: noMarkerDir }).ok, false);
+
+  // 3b. C0.3: Lexical detector tests for forbidden /\p{...}/ and /\P{...}/ RegExp literals
+  const negativeSamples = [
+    'const r = /\\p{Lu}/u;',
+    'const r = /\\P{Nd}/u;',
+    'const r = /[\\p{L}\\p{Nl}]/u;',
+    'function f(s) { return /\\p{Letter}/u.test(s); }',
+    'if (ok) /\\P{P}/u.test(s);',
+    'const s = `${/\\p{Nd}/u.test(x)}`;',
+  ];
+  for (const sample of negativeSamples) {
+    const hits = findForbiddenUnicodePropertyEscapeRegexLiterals(sample);
+    assert.ok(hits.length > 0, `expected forbidden regex literal hit for: ${sample}`);
+  }
+  const positiveSamples = [
+    "const s = '\\\\p{Lu}';",
+    'const s = "\\\\P{Nd}";',
+    'const s = `\\\\p{Lu} ${a / b}`;',
+    '// /\\p{Lu}/u\nconst x = a / b;',
+    '/* /\\P{Nd}/u */\nconst y = (a + b) / c;',
+    'const escapedBackslash = /\\\\p{Lu}/;',
+    'const dyn = new RegExp("\\\\p{Lu}", "u");',
+    'const arr = [1]; const z = arr[0] / 2;',
+  ];
+  for (const sample of positiveSamples) {
+    const hits = findForbiddenUnicodePropertyEscapeRegexLiterals(sample);
+    assert.equal(hits.length, 0, `unexpected false positive for: ${sample} -> ${JSON.stringify(hits)}`);
+  }
+  const badPropDir = join(work, 'badprop');
+  cpSync(d4, badPropDir, { recursive: true });
+  writeFileSync(
+    join(badPropDir, 'path.js'),
+    '/* nodecute:moonbit-module:path */\nconst bad = /\\p{Lu}/u;\nmodule.exports = { bad };\n',
+  );
+  const badPropRes = verifyMoonbitOverrides({ plan: plan4, outDir: badPropDir });
+  assert.equal(badPropRes.ok, false, 'real /\\p{...}/ regex literal must fail verifyMoonbitOverrides');
+  assert.ok(badPropRes.errors.some(e => e.includes('forbidden Unicode property escape regex literal')));
+  writeFileSync(
+    join(badPropDir, 'path.js'),
+    '/* nodecute:moonbit-module:path */\nconst bad = /\\P{Nd}/u;\nmodule.exports = { bad };\n',
+  );
+  const badPropUpperRes = verifyMoonbitOverrides({ plan: plan4, outDir: badPropDir });
+  assert.equal(badPropUpperRes.ok, false, 'real /\\P{...}/ regex literal must fail verifyMoonbitOverrides');
+  console.log('PASS: C0.3 lexical /\\p{...}/ and /\\P{...}/ detector (negative + positive)');
 
   const badModRes = spawnSync(
     'moon',

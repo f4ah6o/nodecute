@@ -17,7 +17,277 @@ const KNOWN_MODULES = new Set([
   'querystring',
   'string_decoder',
 ]);
-const PROP_ESC_RE = new RegExp('\\\\[pP]\\{');
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'in',
+  'instanceof',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'do',
+  'else',
+  'of',
+  'yield',
+  'await',
+  'export',
+  'default',
+]);
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+/**
+ * Lexically scan JavaScript source and return all parse-time RegExp literals
+ * containing an unescaped `\p{` or `\P{` Unicode property escape (which fails
+ * V8 parse/compile under `--without-intl`). Ignores comments, string literals,
+ * template literal text, division operators, and escaped `\\p{` sequences.
+ */
+export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
+  const hits = [];
+  const len = src.length;
+  let i = 0;
+  let line = 1;
+  let lineStart = 0;
+  let canStartRegex = true;
+  let lastWord = '';
+  const parenStack = [];
+  const templateBraceDepths = [];
+  let braceDepth = 0;
+
+  const isIdentStart = ch =>
+    (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$' || ch.charCodeAt(0) >= 0x80;
+  const isIdentPart = ch => isIdentStart(ch) || (ch >= '0' && ch <= '9');
+
+  const scanTemplateChunk = () => {
+    while (i < len) {
+      const c = src[i];
+      if (c === '\\') {
+        if (i + 1 < len && src[i + 1] === '\n') {
+          line++;
+          lineStart = i + 2;
+        }
+        i += 2;
+        continue;
+      }
+      if (c === '`') {
+        i++;
+        canStartRegex = false;
+        lastWord = '';
+        return;
+      }
+      if (c === '$' && i + 1 < len && src[i + 1] === '{') {
+        i += 2;
+        braceDepth++;
+        templateBraceDepths.push(braceDepth);
+        canStartRegex = true;
+        lastWord = '';
+        return;
+      }
+      if (c === '\n') {
+        line++;
+        lineStart = i + 1;
+      }
+      i++;
+    }
+  };
+
+  while (i < len) {
+    const c = src[i];
+    if (c === '\n') {
+      line++;
+      lineStart = i + 1;
+      i++;
+      continue;
+    }
+    if (c === ' ' || c === '\t' || c === '\r' || c === '\f' || c === '\v') {
+      i++;
+      continue;
+    }
+    // Single-line comment
+    if (c === '/' && i + 1 < len && src[i + 1] === '/') {
+      i += 2;
+      while (i < len && src[i] !== '\n') i++;
+      continue;
+    }
+    // Block comment
+    if (c === '/' && i + 1 < len && src[i + 1] === '*') {
+      i += 2;
+      while (i < len) {
+        if (src[i] === '\n') {
+          line++;
+          lineStart = i + 1;
+        }
+        if (src[i] === '*' && i + 1 < len && src[i + 1] === '/') {
+          i += 2;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    // String literal
+    if (c === '\'' || c === '"') {
+      const quote = c;
+      i++;
+      while (i < len) {
+        const sc = src[i];
+        if (sc === '\\') {
+          if (i + 1 < len && src[i + 1] === '\n') {
+            line++;
+            lineStart = i + 2;
+          }
+          i += 2;
+          continue;
+        }
+        if (sc === quote) {
+          i++;
+          break;
+        }
+        if (sc === '\n') {
+          line++;
+          lineStart = i + 1;
+          i++;
+          break;
+        }
+        i++;
+      }
+      canStartRegex = false;
+      lastWord = '';
+      continue;
+    }
+    // Template literal
+    if (c === '`') {
+      i++;
+      scanTemplateChunk();
+      continue;
+    }
+    // RegExp literal vs division operator
+    if (c === '/') {
+      if (canStartRegex) {
+        const regexStart = i;
+        i++;
+        let inClass = false;
+        let closed = false;
+        while (i < len) {
+          const rc = src[i];
+          if (rc === '\n' || rc === '\r') {
+            // Not a valid RegExp literal; rewind as division
+            i = regexStart + 1;
+            break;
+          }
+          if (rc === '\\') {
+            if (i + 2 < len && (src[i + 1] === 'p' || src[i + 1] === 'P') && src[i + 2] === '{') {
+              hits.push({
+                line,
+                column: i - lineStart + 1,
+                match: src.slice(i, i + 3),
+              });
+            }
+            i += 2;
+            continue;
+          }
+          if (rc === '[' && !inClass) {
+            inClass = true;
+            i++;
+            continue;
+          }
+          if (rc === ']' && inClass) {
+            inClass = false;
+            i++;
+            continue;
+          }
+          if (rc === '/' && !inClass) {
+            i++;
+            while (i < len && isIdentPart(src[i])) i++;
+            closed = true;
+            break;
+          }
+          i++;
+        }
+        canStartRegex = !closed;
+        lastWord = '';
+        continue;
+      }
+      // Division or /=
+      i += (i + 1 < len && src[i + 1] === '=') ? 2 : 1;
+      canStartRegex = true;
+      lastWord = '';
+      continue;
+    }
+    // Identifier / keyword
+    if (isIdentStart(c)) {
+      const start = i;
+      i++;
+      while (i < len && isIdentPart(src[i])) i++;
+      const word = src.slice(start, i);
+      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word);
+      lastWord = word;
+      continue;
+    }
+    // Number literal
+    if (c >= '0' && c <= '9') {
+      i++;
+      while (i < len && (isIdentPart(src[i]) || src[i] === '.')) i++;
+      canStartRegex = false;
+      lastWord = '';
+      continue;
+    }
+    // Grouping / braces
+    if (c === '(') {
+      parenStack.push(CONTROL_PAREN_KEYWORDS.has(lastWord));
+      canStartRegex = true;
+      lastWord = '';
+      i++;
+      continue;
+    }
+    if (c === ')') {
+      const isControl = parenStack.length > 0 ? parenStack.pop() : false;
+      canStartRegex = isControl;
+      lastWord = '';
+      i++;
+      continue;
+    }
+    if (c === '{') {
+      braceDepth++;
+      canStartRegex = true;
+      lastWord = '';
+      i++;
+      continue;
+    }
+    if (c === '}') {
+      if (templateBraceDepths.length > 0 && templateBraceDepths[templateBraceDepths.length - 1] === braceDepth) {
+        templateBraceDepths.pop();
+        braceDepth--;
+        i++;
+        scanTemplateChunk();
+        continue;
+      }
+      if (braceDepth > 0) braceDepth--;
+      canStartRegex = true;
+      lastWord = '';
+      i++;
+      continue;
+    }
+    if (c === ']') {
+      canStartRegex = false;
+      lastWord = '';
+      i++;
+      continue;
+    }
+    if ((c === '+' || c === '-') && i + 1 < len && src[i + 1] === c) {
+      i += 2;
+      canStartRegex = false;
+      lastWord = '';
+      continue;
+    }
+    // All other punctuation/operators allow a following RegExp literal
+    canStartRegex = true;
+    lastWord = '';
+    i++;
+  }
+  return hits;
+}
 
 export function verifyMoonbitOverrides({
   plan,
@@ -145,8 +415,10 @@ export function verifyMoonbitOverrides({
     if (!src.includes(marker)) {
       errors.push(`missing provenance marker '${marker}' in ${jsPath}`);
     }
-    if (PROP_ESC_RE.test(src)) {
-      errors.push(`forbidden Unicode property escape literal found in ${jsPath}`);
+    const propEscHits = findForbiddenUnicodePropertyEscapeRegexLiterals(src);
+    if (propEscHits.length > 0) {
+      const loc = propEscHits.map(h => `${h.match}@${h.line}:${h.column}`).join(', ');
+      errors.push(`forbidden Unicode property escape regex literal found in ${jsPath}: ${loc}`);
     }
     // Check for foreign module marker leakage inside this file
     for (const other of KNOWN_MODULES) {
