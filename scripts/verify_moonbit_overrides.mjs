@@ -34,6 +34,9 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   'await',
   'export',
   'default',
+  'break',
+  'continue',
+  'debugger',
 ]);
 const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
 
@@ -51,6 +54,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
   let lineStart = 0;
   let canStartRegex = true;
   let lastWord = '';
+  let prevTokenDot = false;
   const parenStack = [];
   const templateBraceDepths = [];
   let braceDepth = 0;
@@ -115,6 +119,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
         i++;
         canStartRegex = false;
         lastWord = '';
+        prevTokenDot = false;
         return;
       }
       if (c === '$' && i + 1 < len && src[i + 1] === '{') {
@@ -123,6 +128,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
         templateBraceDepths.push(braceDepth);
         canStartRegex = true;
         lastWord = '';
+        prevTokenDot = false;
         return;
       }
       if (isLineTerminator(c)) {
@@ -196,16 +202,19 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       }
       canStartRegex = false;
       lastWord = '';
+      prevTokenDot = false;
       continue;
     }
     // Template literal
     if (c === '`') {
       i++;
+      prevTokenDot = false;
       scanTemplateChunk();
       continue;
     }
     // RegExp literal vs division operator
     if (c === '/') {
+      prevTokenDot = false;
       if (canStartRegex) {
         const regexStart = i;
         i++;
@@ -267,8 +276,10 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       i++;
       while (i < len && isIdentPart(src[i])) i++;
       const word = src.slice(start, i);
-      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word);
-      lastWord = word;
+      const isMember = prevTokenDot;
+      prevTokenDot = false;
+      canStartRegex = !isMember && REGEX_PRECEDING_KEYWORDS.has(word);
+      lastWord = isMember ? '' : word;
       continue;
     }
     // Number literal
@@ -277,6 +288,37 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       while (i < len && (isIdentPart(src[i]) || src[i] === '.')) i++;
       canStartRegex = false;
       lastWord = '';
+      prevTokenDot = false;
+      continue;
+    }
+    // Member access (`.` / `?.`), spread (`...`), and leading-dot decimals (`.5`)
+    if (c === '?' && i + 1 < len && src[i + 1] === '.' && !(i + 2 < len && src[i + 2] >= '0' && src[i + 2] <= '9')) {
+      i += 2;
+      canStartRegex = true;
+      lastWord = '';
+      prevTokenDot = true;
+      continue;
+    }
+    if (c === '.') {
+      if (i + 2 < len && src[i + 1] === '.' && src[i + 2] === '.') {
+        i += 3;
+        canStartRegex = true;
+        lastWord = '';
+        prevTokenDot = false;
+        continue;
+      }
+      if (i + 1 < len && src[i + 1] >= '0' && src[i + 1] <= '9') {
+        i += 2;
+        while (i < len && (isIdentPart(src[i]) || src[i] === '.')) i++;
+        canStartRegex = false;
+        lastWord = '';
+        prevTokenDot = false;
+        continue;
+      }
+      i++;
+      canStartRegex = true;
+      lastWord = '';
+      prevTokenDot = true;
       continue;
     }
     // Grouping / braces
@@ -284,6 +326,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       parenStack.push(CONTROL_PAREN_KEYWORDS.has(lastWord));
       canStartRegex = true;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
@@ -291,6 +334,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       const isControl = parenStack.length > 0 ? parenStack.pop() : false;
       canStartRegex = isControl;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
@@ -298,6 +342,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       braceDepth++;
       canStartRegex = true;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
@@ -306,18 +351,21 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
         templateBraceDepths.pop();
         braceDepth--;
         i++;
+        prevTokenDot = false;
         scanTemplateChunk();
         continue;
       }
       if (braceDepth > 0) braceDepth--;
       canStartRegex = true;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
     if (c === ']') {
       canStartRegex = false;
       lastWord = '';
+      prevTokenDot = false;
       i++;
       continue;
     }
@@ -325,11 +373,13 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       i += 2;
       canStartRegex = false;
       lastWord = '';
+      prevTokenDot = false;
       continue;
     }
     // All other punctuation/operators allow a following RegExp literal
     canStartRegex = true;
     lastWord = '';
+    prevTokenDot = false;
     i++;
   }
   return hits;

@@ -975,7 +975,7 @@ fn differential_verify_script() -> String {
     #|function findForbiddenPropEscRegexLiterals(src) {
     #|  const hits = [];
     #|  const len = src.length;
-    #|  const regexKw = new Set(['return', 'case', 'throw', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'do', 'else', 'of', 'yield', 'await', 'export', 'default']);
+    #|  const regexKw = new Set(['return', 'case', 'throw', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'do', 'else', 'of', 'yield', 'await', 'export', 'default', 'break', 'continue', 'debugger']);
     #|  const ctrlKw = new Set(['if', 'while', 'for', 'with']);
     #|  const isLineTerminator = ch => {
     #|    const code = ch.charCodeAt(0);
@@ -1005,15 +1005,15 @@ fn differential_verify_script() -> String {
     #|    if (isWhiteSpace(ch) || isLineTerminator(ch)) return false;
     #|    return isIdStart(ch) || (ch >= '0' && ch <= '9');
     #|  };
-    #|  let i = 0, canStartRegex = true, lastWord = '', braceDepth = 0;
+    #|  let i = 0, canStartRegex = true, lastWord = '', prevTokenDot = false, braceDepth = 0;
     #|  const parenStack = [], tmplDepths = [];
     #|  const scanTmpl = () => {
     #|    while (i < len) {
     #|      const c = src[i];
     #|      if (c === '\\') { i += (i + 1 < len && src[i + 1] === '\r' && i + 2 < len && src[i + 2] === '\n') ? 3 : 2; continue; }
-    #|      if (c === '`') { i++; canStartRegex = false; lastWord = ''; return; }
+    #|      if (c === '`') { i++; canStartRegex = false; lastWord = ''; prevTokenDot = false; return; }
     #|      if (c === '$' && i + 1 < len && src[i + 1] === '{') {
-    #|        i += 2; braceDepth++; tmplDepths.push(braceDepth); canStartRegex = true; lastWord = ''; return;
+    #|        i += 2; braceDepth++; tmplDepths.push(braceDepth); canStartRegex = true; lastWord = ''; prevTokenDot = false; return;
     #|      }
     #|      i++;
     #|    }
@@ -1032,10 +1032,11 @@ fn differential_verify_script() -> String {
     #|        if (src[i] === q || src[i] === '\n' || src[i] === '\r') { i++; break; }
     #|        i++;
     #|      }
-    #|      canStartRegex = false; lastWord = ''; continue;
+    #|      canStartRegex = false; lastWord = ''; prevTokenDot = false; continue;
     #|    }
-    #|    if (c === '`') { i++; scanTmpl(); continue; }
+    #|    if (c === '`') { i++; prevTokenDot = false; scanTmpl(); continue; }
     #|    if (c === '/') {
+    #|      prevTokenDot = false;
     #|      if (canStartRegex) {
     #|        const start = i; i++;
     #|        let inClass = false, closed = false;
@@ -1061,25 +1062,34 @@ fn differential_verify_script() -> String {
     #|    }
     #|    if (isIdStart(c)) {
     #|      const s = i; i++; while (i < len && isIdPart(src[i])) i++;
-    #|      const w = src.slice(s, i); canStartRegex = regexKw.has(w); lastWord = w; continue;
+    #|      const w = src.slice(s, i); const isMember = prevTokenDot; prevTokenDot = false;
+    #|      canStartRegex = !isMember && regexKw.has(w); lastWord = isMember ? '' : w; continue;
     #|    }
     #|    if (c >= '0' && c <= '9') {
     #|      i++; while (i < len && (isIdPart(src[i]) || src[i] === '.')) i++;
-    #|      canStartRegex = false; lastWord = ''; continue;
+    #|      canStartRegex = false; lastWord = ''; prevTokenDot = false; continue;
     #|    }
-    #|    if (c === '(') { parenStack.push(ctrlKw.has(lastWord)); canStartRegex = true; lastWord = ''; i++; continue; }
-    #|    if (c === ')') { canStartRegex = parenStack.length ? parenStack.pop() : false; lastWord = ''; i++; continue; }
-    #|    if (c === '{') { braceDepth++; canStartRegex = true; lastWord = ''; i++; continue; }
+    #|    if (c === '?' && i + 1 < len && src[i + 1] === '.' && !(i + 2 < len && src[i + 2] >= '0' && src[i + 2] <= '9')) {
+    #|      i += 2; canStartRegex = true; lastWord = ''; prevTokenDot = true; continue;
+    #|    }
+    #|    if (c === '.') {
+    #|      if (i + 2 < len && src[i + 1] === '.' && src[i + 2] === '.') { i += 3; canStartRegex = true; lastWord = ''; prevTokenDot = false; continue; }
+    #|      if (i + 1 < len && src[i + 1] >= '0' && src[i + 1] <= '9') { i += 2; while (i < len && (isIdPart(src[i]) || src[i] === '.')) i++; canStartRegex = false; lastWord = ''; prevTokenDot = false; continue; }
+    #|      i++; canStartRegex = true; lastWord = ''; prevTokenDot = true; continue;
+    #|    }
+    #|    if (c === '(') { parenStack.push(ctrlKw.has(lastWord)); canStartRegex = true; lastWord = ''; prevTokenDot = false; i++; continue; }
+    #|    if (c === ')') { canStartRegex = parenStack.length ? parenStack.pop() : false; lastWord = ''; prevTokenDot = false; i++; continue; }
+    #|    if (c === '{') { braceDepth++; canStartRegex = true; lastWord = ''; prevTokenDot = false; i++; continue; }
     #|    if (c === '}') {
     #|      if (tmplDepths.length && tmplDepths[tmplDepths.length - 1] === braceDepth) {
-    #|        tmplDepths.pop(); braceDepth--; i++; scanTmpl(); continue;
+    #|        tmplDepths.pop(); braceDepth--; i++; prevTokenDot = false; scanTmpl(); continue;
     #|      }
     #|      if (braceDepth > 0) braceDepth--;
-    #|      canStartRegex = true; lastWord = ''; i++; continue;
+    #|      canStartRegex = true; lastWord = ''; prevTokenDot = false; i++; continue;
     #|    }
-    #|    if (c === ']') { canStartRegex = false; lastWord = ''; i++; continue; }
-    #|    if ((c === '+' || c === '-') && i + 1 < len && src[i + 1] === c) { i += 2; canStartRegex = false; lastWord = ''; continue; }
-    #|    canStartRegex = true; lastWord = ''; i++;
+    #|    if (c === ']') { canStartRegex = false; lastWord = ''; prevTokenDot = false; i++; continue; }
+    #|    if ((c === '+' || c === '-') && i + 1 < len && src[i + 1] === c) { i += 2; canStartRegex = false; lastWord = ''; prevTokenDot = false; continue; }
+    #|    canStartRegex = true; lastWord = ''; prevTokenDot = false; i++;
     #|  }
     #|  return hits;
     #|}

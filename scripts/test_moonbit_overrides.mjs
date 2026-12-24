@@ -204,6 +204,10 @@ try {
     'const s = `${ { a: 1 } && /\\p{Lu}/u.test(x)}`;',
     'const 日本語 = /\\p{Lu}/u;',
     'const π = 1; const r = /\\p{Lu}/u;',
+    'while (ok) { break\n/\\p{Lu}/u.test(s); }',
+    'while (ok) { continue\n/\\P{Nd}/u.test(s); }',
+    'debugger\n/\\p{Lu}/u.test(s);',
+    'const x = a ? .5 : /\\p{Lu}/u;',
     ...allEcmaWhiteSpace.map(ws => `const r =${ws}/\\p{Lu}/u;`),
     ...allEcmaWhiteSpace.map(ws => `function f(){return${ws}/\\P{Nd}/u;}`),
     ...allEcmaLineTerminators.map(lt => `const r =${lt}/\\p{Lu}/u;`),
@@ -232,6 +236,11 @@ try {
     'const π = 3.14; const half = π / 2;',
     'const invalidLtInRegex1 = /a\u2028\\p{Lu}/u;',
     'const invalidLtInRegex2 = /a\u2029\\p{Lu}/u;',
+    'const divAfterMemberKeyword = obj.return / 2 / \\p{Lu} / 3;',
+    'const divAfterOptMemberKeyword = obj?.return / 2 / \\P{Nd} / 3;',
+    'const divAfterMemberControl = obj.if(a) / 2 / \\p{Lu} / 3;',
+    'const divAfterOptMemberControl = obj?.while(a) / 2 / \\p{Lu} / 3;',
+    'const divAfterLeadingDotDecimal = .5 / 2 / \\p{Lu} / 3;',
   ];
   for (const sample of positiveSamples) {
     const hitsMain = findForbiddenUnicodePropertyEscapeRegexLiterals(sample);
