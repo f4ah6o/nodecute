@@ -170,32 +170,79 @@ try {
   assert.equal(verifyMoonbitOverrides({ plan: plan4, outDir: noMarkerDir }).ok, false);
 
   // 3b. C0.3: Lexical detector tests for forbidden /\p{...}/ and /\P{...}/ RegExp literals
+  // Extract the embedded detector from build_moonbit_modules.mbtx so BOTH detectors
+  // are verified against the exact same ECMAScript lexical fixture matrix.
+  const mbtxSrc = readFileSync(join(REPO_ROOT, 'scripts/build_moonbit_modules.mbtx'), 'utf8');
+  const mbtxLines = mbtxSrc.split(/\r?\n/);
+  const fnStartIdx = mbtxLines.findIndex(l => l.includes('function findForbiddenPropEscRegexLiterals(src)'));
+  assert.ok(fnStartIdx >= 0, 'expected embedded findForbiddenPropEscRegexLiterals in build_moonbit_modules.mbtx');
+  const fnBodyLines = [];
+  for (let li = fnStartIdx; li < mbtxLines.length; li++) {
+    const stripped = mbtxLines[li].replace(/^\s*#\|/, '');
+    fnBodyLines.push(stripped);
+    if (stripped === '}') break;
+  }
+  const embeddedFindForbidden = new Function(`${fnBodyLines.join('\n')}\nreturn findForbiddenPropEscRegexLiterals;`)();
+
+  const allEcmaWhiteSpace = [
+    '\u0009', '\u000B', '\u000C', '\u0020', '\u00A0', '\uFEFF', '\u1680',
+    '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006',
+    '\u2007', '\u2008', '\u2009', '\u200A', '\u202F', '\u205F', '\u3000',
+  ];
+  const allEcmaLineTerminators = ['\u000A', '\u000D', '\r\n', '\u2028', '\u2029'];
+
   const negativeSamples = [
     'const r = /\\p{Lu}/u;',
     'const r = /\\P{Nd}/u;',
+    'const r = /\\p{Lu}/v;',
     'const r = /[\\p{L}\\p{Nl}]/u;',
+    'const r = /[/]\\p{Lu}/u;',
     'function f(s) { return /\\p{Letter}/u.test(s); }',
     'if (ok) /\\P{P}/u.test(s);',
     'const s = `${/\\p{Nd}/u.test(x)}`;',
+    'const s = `${`inner ${/\\p{Lu}/u.test(x)}`}`;',
+    'const s = `${ { a: 1 } && /\\p{Lu}/u.test(x)}`;',
+    'const 日本語 = /\\p{Lu}/u;',
+    'const π = 1; const r = /\\p{Lu}/u;',
+    ...allEcmaWhiteSpace.map(ws => `const r =${ws}/\\p{Lu}/u;`),
+    ...allEcmaWhiteSpace.map(ws => `function f(){return${ws}/\\P{Nd}/u;}`),
+    ...allEcmaLineTerminators.map(lt => `const r =${lt}/\\p{Lu}/u;`),
+    ...allEcmaLineTerminators.map(lt => `function f(){return${lt}/\\p{Lu}/u;}`),
+    ...allEcmaLineTerminators.map(lt => `if (ok)${lt}/\\p{Lu}/u.test(s);`),
+    ...allEcmaLineTerminators.map(lt => `// comment${lt}const r = /\\p{Lu}/u;`),
   ];
   for (const sample of negativeSamples) {
-    const hits = findForbiddenUnicodePropertyEscapeRegexLiterals(sample);
-    assert.ok(hits.length > 0, `expected forbidden regex literal hit for: ${sample}`);
+    const hitsMain = findForbiddenUnicodePropertyEscapeRegexLiterals(sample);
+    const hitsEmbedded = embeddedFindForbidden(sample);
+    assert.ok(hitsMain.length > 0, `verify_moonbit_overrides expected hit for: ${JSON.stringify(sample)}`);
+    assert.ok(hitsEmbedded.length > 0, `build_moonbit_modules expected hit for: ${JSON.stringify(sample)}`);
   }
   const positiveSamples = [
     "const s = '\\\\p{Lu}';",
     'const s = "\\\\P{Nd}";',
+    'const s = "\\u2028/\\p{Lu}/u";',
+    'const s = "\\u2029/\\P{Nd}/u";',
     'const s = `\\\\p{Lu} ${a / b}`;',
     '// /\\p{Lu}/u\nconst x = a / b;',
     '/* /\\P{Nd}/u */\nconst y = (a + b) / c;',
     'const escapedBackslash = /\\\\p{Lu}/;',
     'const dyn = new RegExp("\\\\p{Lu}", "u");',
     'const arr = [1]; const z = arr[0] / 2;',
+    'const 日本語 = 10; const y = 日本語 / 2;',
+    'const π = 3.14; const half = π / 2;',
+    'const invalidLtInRegex1 = /a\u2028\\p{Lu}/u;',
+    'const invalidLtInRegex2 = /a\u2029\\p{Lu}/u;',
   ];
   for (const sample of positiveSamples) {
-    const hits = findForbiddenUnicodePropertyEscapeRegexLiterals(sample);
-    assert.equal(hits.length, 0, `unexpected false positive for: ${sample} -> ${JSON.stringify(hits)}`);
+    const hitsMain = findForbiddenUnicodePropertyEscapeRegexLiterals(sample);
+    const hitsEmbedded = embeddedFindForbidden(sample);
+    assert.equal(hitsMain.length, 0, `verify_moonbit_overrides false positive for ${JSON.stringify(sample)}: ${JSON.stringify(hitsMain)}`);
+    assert.equal(hitsEmbedded.length, 0, `build_moonbit_modules false positive for ${JSON.stringify(sample)}: ${JSON.stringify(hitsEmbedded)}`);
   }
+  // Verify line/column tracking across CRLF, U+2028, and U+2029
+  const ltLineHits = findForbiddenUnicodePropertyEscapeRegexLiterals('const a = 1;\r\nconst b = 2;\u2028const c = /\\p{Lu}/u;');
+  assert.equal(ltLineHits.length, 1);
+  assert.equal(ltLineHits[0].line, 3);
   const badPropDir = join(work, 'badprop');
   cpSync(d4, badPropDir, { recursive: true });
   writeFileSync(
