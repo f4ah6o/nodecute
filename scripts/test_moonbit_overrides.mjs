@@ -206,6 +206,10 @@ try {
     'const π = 1; const r = /\\p{Lu}/u;',
     'while (ok) { break\n/\\p{Lu}/u.test(s); }',
     'while (ok) { continue\n/\\P{Nd}/u.test(s); }',
+    'label: while (true) { break label\n/\\p{Lu}/u.test(x); }',
+    'label: while (true) { continue label\n/\\P{Nd}/u.test(x); }',
+    'async function f() { for await (const x of xs)\n/\\p{Lu}/u.test(x); }',
+    'async function f() { for /* c */ await (const x of xs) /\\P{Nd}/u.test(x); }',
     'debugger\n/\\p{Lu}/u.test(s);',
     'const x = a ? .5 : /\\p{Lu}/u;',
     ...allEcmaWhiteSpace.map(ws => `const r =${ws}/\\p{Lu}/u;`),
@@ -241,6 +245,8 @@ try {
     'const divAfterMemberControl = obj.if(a) / 2 / \\p{Lu} / 3;',
     'const divAfterOptMemberControl = obj?.while(a) / 2 / \\p{Lu} / 3;',
     'const divAfterLeadingDotDecimal = .5 / 2 / \\p{Lu} / 3;',
+    'async function f() { const z = await (x) / 2 / \\p{Lu} / 3; }',
+    'while (true) { break\nlabel / 2 / \\p{Lu} / 3; }',
   ];
   for (const sample of positiveSamples) {
     const hitsMain = findForbiddenUnicodePropertyEscapeRegexLiterals(sample);

@@ -38,7 +38,7 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   'continue',
   'debugger',
 ]);
-const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'for await', 'with']);
 
 /**
  * Lexically scan JavaScript source and return all parse-time RegExp literals
@@ -55,6 +55,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
   let canStartRegex = true;
   let lastWord = '';
   let prevTokenDot = false;
+  let awaitingJumpLabel = false;
   const parenStack = [];
   const templateBraceDepths = [];
   let braceDepth = 0;
@@ -132,6 +133,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
         return;
       }
       if (isLineTerminator(c)) {
+        awaitingJumpLabel = false;
         advanceNewline();
         continue;
       }
@@ -142,6 +144,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
   while (i < len) {
     const c = src[i];
     if (isLineTerminator(c)) {
+      awaitingJumpLabel = false;
       advanceNewline();
       continue;
     }
@@ -160,6 +163,7 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       i += 2;
       while (i < len) {
         if (isLineTerminator(src[i])) {
+          awaitingJumpLabel = false;
           advanceNewline();
           continue;
         }
@@ -203,18 +207,21 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       canStartRegex = false;
       lastWord = '';
       prevTokenDot = false;
+      awaitingJumpLabel = false;
       continue;
     }
     // Template literal
     if (c === '`') {
       i++;
       prevTokenDot = false;
+      awaitingJumpLabel = false;
       scanTemplateChunk();
       continue;
     }
     // RegExp literal vs division operator
     if (c === '/') {
       prevTokenDot = false;
+      awaitingJumpLabel = false;
       if (canStartRegex) {
         const regexStart = i;
         i++;
@@ -278,10 +285,20 @@ export function findForbiddenUnicodePropertyEscapeRegexLiterals(src) {
       const word = src.slice(start, i);
       const isMember = prevTokenDot;
       prevTokenDot = false;
-      canStartRegex = !isMember && REGEX_PRECEDING_KEYWORDS.has(word);
-      lastWord = isMember ? '' : word;
+      if (!isMember && awaitingJumpLabel) {
+        awaitingJumpLabel = false;
+        canStartRegex = true;
+        lastWord = '';
+      } else {
+        awaitingJumpLabel = !isMember && (word === 'break' || word === 'continue');
+        canStartRegex = !isMember && REGEX_PRECEDING_KEYWORDS.has(word);
+        lastWord = !isMember && lastWord === 'for' && word === 'await'
+          ? 'for await'
+          : (isMember ? '' : word);
+      }
       continue;
     }
+    awaitingJumpLabel = false;
     // Number literal
     if (c >= '0' && c <= '9') {
       i++;

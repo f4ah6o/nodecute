@@ -976,7 +976,7 @@ fn differential_verify_script() -> String {
     #|  const hits = [];
     #|  const len = src.length;
     #|  const regexKw = new Set(['return', 'case', 'throw', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'do', 'else', 'of', 'yield', 'await', 'export', 'default', 'break', 'continue', 'debugger']);
-    #|  const ctrlKw = new Set(['if', 'while', 'for', 'with']);
+    #|  const ctrlKw = new Set(['if', 'while', 'for', 'for await', 'with']);
     #|  const isLineTerminator = ch => {
     #|    const code = ch.charCodeAt(0);
     #|    return code === 0x000A || code === 0x000D || code === 0x2028 || code === 0x2029;
@@ -1005,7 +1005,7 @@ fn differential_verify_script() -> String {
     #|    if (isWhiteSpace(ch) || isLineTerminator(ch)) return false;
     #|    return isIdStart(ch) || (ch >= '0' && ch <= '9');
     #|  };
-    #|  let i = 0, canStartRegex = true, lastWord = '', prevTokenDot = false, braceDepth = 0;
+    #|  let i = 0, canStartRegex = true, lastWord = '', prevTokenDot = false, awaitingJumpLabel = false, braceDepth = 0;
     #|  const parenStack = [], tmplDepths = [];
     #|  const scanTmpl = () => {
     #|    while (i < len) {
@@ -1020,10 +1020,11 @@ fn differential_verify_script() -> String {
     #|  };
     #|  while (i < len) {
     #|    const c = src[i];
-    #|    if (isLineTerminator(c) || isWhiteSpace(c)) { i++; continue; }
+    #|    if (isLineTerminator(c)) { awaitingJumpLabel = false; i++; continue; }
+    #|    if (isWhiteSpace(c)) { i++; continue; }
     #|    if (c === '/' && i + 1 < len && src[i + 1] === '/') { i += 2; while (i < len && !isLineTerminator(src[i])) i++; continue; }
     #|    if (c === '/' && i + 1 < len && src[i + 1] === '*') {
-    #|      i += 2; while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++; i += 2; continue;
+    #|      i += 2; while (i < len && !(src[i] === '*' && src[i + 1] === '/')) { if (isLineTerminator(src[i])) awaitingJumpLabel = false; i++; } i += 2; continue;
     #|    }
     #|    if (c === '\'' || c === '"') {
     #|      const q = c; i++;
@@ -1032,11 +1033,12 @@ fn differential_verify_script() -> String {
     #|        if (src[i] === q || src[i] === '\n' || src[i] === '\r') { i++; break; }
     #|        i++;
     #|      }
-    #|      canStartRegex = false; lastWord = ''; prevTokenDot = false; continue;
+    #|      canStartRegex = false; lastWord = ''; prevTokenDot = false; awaitingJumpLabel = false; continue;
     #|    }
-    #|    if (c === '`') { i++; prevTokenDot = false; scanTmpl(); continue; }
+    #|    if (c === '`') { i++; prevTokenDot = false; awaitingJumpLabel = false; scanTmpl(); continue; }
     #|    if (c === '/') {
     #|      prevTokenDot = false;
+    #|      awaitingJumpLabel = false;
     #|      if (canStartRegex) {
     #|        const start = i; i++;
     #|        let inClass = false, closed = false;
@@ -1063,8 +1065,16 @@ fn differential_verify_script() -> String {
     #|    if (isIdStart(c)) {
     #|      const s = i; i++; while (i < len && isIdPart(src[i])) i++;
     #|      const w = src.slice(s, i); const isMember = prevTokenDot; prevTokenDot = false;
-    #|      canStartRegex = !isMember && regexKw.has(w); lastWord = isMember ? '' : w; continue;
+    #|      if (!isMember && awaitingJumpLabel) {
+    #|        awaitingJumpLabel = false; canStartRegex = true; lastWord = '';
+    #|      } else {
+    #|        awaitingJumpLabel = !isMember && (w === 'break' || w === 'continue');
+    #|        canStartRegex = !isMember && regexKw.has(w);
+    #|        lastWord = !isMember && lastWord === 'for' && w === 'await' ? 'for await' : (isMember ? '' : w);
+    #|      }
+    #|      continue;
     #|    }
+    #|    awaitingJumpLabel = false;
     #|    if (c >= '0' && c <= '9') {
     #|      i++; while (i < len && (isIdPart(src[i]) || src[i] === '.')) i++;
     #|      canStartRegex = false; lastWord = ''; prevTokenDot = false; continue;
